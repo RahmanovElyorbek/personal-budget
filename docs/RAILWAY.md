@@ -1,6 +1,6 @@
 # Oson Budget — Render'dan Railway'ga ko'chirish
 
-Baza (Supabase) **o'zgarmaydi** — faqat bot va web-kabinet serverlari ko'chadi.
+Baza (Supabase) **o'zgarmaydi** — faqat bot serveri ko'chadi (Mini App ham shu serverda).
 Shuning uchun foydalanuvchi ma'lumotlari yo'qolmaydi, migratsiya kerak emas.
 
 Repo'da tayyor turgan fayllar:
@@ -8,8 +8,7 @@ Repo'da tayyor turgan fayllar:
 | Fayl | Vazifasi |
 |---|---|
 | `railway.json` | Bot servisi: start buyrug'i, healthcheck `/`, 1 ta replica, qulasa qayta ishga tushirish |
-| `dashboard/railway.json` | Web-kabinet (Streamlit): healthcheck `/_stcore/health` |
-| `.python-version`, `dashboard/.python-version` | Python 3.11 (eng oxirgi patch) |
+| `.python-version` | Python 3.11 (eng oxirgi patch) |
 
 Kodda: `WEBHOOK_URL` berilmasa, bot Railway'ning `RAILWAY_PUBLIC_DOMAIN`
 o'zgaruvchisidan manzilni o'zi oladi.
@@ -25,7 +24,6 @@ ko'chiring (keyin Railway'ga qo'yiladi):
 - `DATABASE_URL` (Supabase)
 - `OPENAI_API_KEY`
 - `ADMIN_ID`
-- `DASHBOARD_URL` (bo'lsa)
 - `GUIDE_VIDEO_FILE_ID` (bo'lsa)
 - `CARD_NUMBER`, `CARD_OWNER` — karta orqali to'lov rekvizitlari (bo'sh bo'lsa,
   botda faqat Telegram Stars varianti ko'rsatiladi)
@@ -85,17 +83,19 @@ Nega muhim:
 
 Bir-ikki kun hammasi joyida ishlasa, Render servisini butunlay o'chirsangiz bo'ladi.
 
-## 4-qadam. Web-kabinet (dashboard) — agar ishlatsangiz
+## 4-qadam. Mini App (eski web-kabinet o'rniga)
 
-1. Shu Railway loyihasida → **+ Create → GitHub Repo** → yana shu repo.
-2. Yangi servis → **Settings**:
-   - **Root Directory**: `/dashboard`
-   - **Config file path** (Config-as-code): `/dashboard/railway.json`
-3. **Variables**: `DATABASE_URL`, `ADMIN_ID` (botdagi bilan bir xil).
-4. **Networking → Generate Domain**.
-5. Shu domenni **bot servisi**ning Variables'ida `DASHBOARD_URL` ga qo'ying
-   (bot avtomatik qayta deploy bo'ladi).
-6. Render'dagi dashboard servisini ham **Suspend** qiling.
+Alohida servis **kerak emas**: Mini App bot servisining o'zida, `/app` manzilida
+ishlaydi (`webapp/` papkasi). Bot ishga tushganda o'zi:
+- chat pastiga **"Ilova"** menyu tugmasini qo'yadi;
+- "📊 Hisobot ilovasi" tugmasi Mini App'ni Hisobot bo'limida ochadi.
+
+Kirish Telegram imzosi (initData) orqali — ID yoki kod so'ralmaydi.
+Brauzerda ko'rib chiqish uchun demo: `https://<bot-domen>/app/?demo=1`.
+
+Eski Streamlit web-kabinet (`dashboard/`) olib tashlandi: Railway'dagi
+`dashboard` servisini va bot'dagi `DASHBOARD_URL` variable'ini o'chirib
+yuborsangiz bo'ladi. Bazadagi `login_codes` jadvali endi ishlatilmaydi.
 
 ## 5-qadam. MCP (Claude/ChatGPT ulanishi) manzilini yangilash
 

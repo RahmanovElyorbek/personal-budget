@@ -39,6 +39,7 @@ from services.tg_webapp_auth import validate_init_data, InitDataError
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup,
     ReplyKeyboardMarkup, KeyboardButton, LabeledPrice,
+    WebAppInfo, MenuButtonWebApp,
 )
 from telegram.ext import (
     Application,
@@ -87,16 +88,18 @@ PORT           = int(os.environ.get("PORT", 8080))
 DATABASE_URL   = os.environ.get("DATABASE_URL", "")
 ADMIN_ID       = int(os.environ.get("ADMIN_ID", "8008645253"))
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
-# Web-kabinet manzili. "https://" yozilmay qolgan yoki oxirida "/" bo'lsa ham
-# to'g'ri ishlashi uchun normallashtiramiz (aks holda Telegram URL tugmasi
-# "Button_url_invalid" xatosini beradi).
-def _normalize_url(url: str) -> str:
-    url = (url or "").strip().rstrip("/")
-    if url and not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    return url
 
-DASHBOARD_URL  = _normalize_url(os.environ.get("DASHBOARD_URL", ""))
+def miniapp_url(tab: str = "") -> str:
+    """Mini App manzili (bot servisining o'zida, /app). tab: home|tx|rep|pro."""
+    return f"{WEBHOOK_URL}/app" + (f"#{tab}" if tab else "")
+
+def miniapp_button(text: str = "📊 Hisobot ilovasi", tab: str = "rep") -> InlineKeyboardButton:
+    """Mini App'ni ochuvchi tugma. Telegram web_app tugmasi faqat https
+    manzil bilan ishlaydi — mahalliy sinovda (WEBHOOK_URL yo'q) oddiy
+    callback tugmaga aylanadi."""
+    if WEBHOOK_URL.startswith("https://"):
+        return InlineKeyboardButton(text, web_app=WebAppInfo(url=miniapp_url(tab)))
+    return InlineKeyboardButton(text, callback_data="web_cabinet")
 
 # Qo'llanma videosi (file_id /getfile komandasi orqali olinadi)
 GUIDE_VIDEO_FILE_ID = os.environ.get("GUIDE_VIDEO_FILE_ID", "")
@@ -515,16 +518,6 @@ async def init_db():
             """)
         except Exception as e:
             logger.warning(f"ALTER TABLE balances (target_amount): {e}")
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS login_codes (
-                id         SERIAL PRIMARY KEY,
-                user_id    BIGINT REFERENCES users(telegram_id) ON DELETE CASCADE,
-                code       TEXT NOT NULL,
-                expires_at TIMESTAMP NOT NULL,
-                used       BOOLEAN DEFAULT FALSE,
-                created_at TIMESTAMP DEFAULT NOW()
-            )
-        """)
         # Telegram Stars to'lovlari. charge_id UNIQUE — Telegram bir xil
         # successful_payment'ni qayta yuborsa, premium ikki marta qo'shilmaydi;
         # qaytarish (refund) kerak bo'lsa ham shu ID kerak bo'ladi.
@@ -1194,19 +1187,6 @@ async def log_category_correction(telegram_id: int, original_text: str,
             )
     except Exception as e:
         logger.warning(f"category_corrections yozib bo'lmadi: {e}")
-
-async def create_login_code(telegram_id: int) -> str:
-    code = str(secrets.randbelow(900000) + 100000)
-    expires_at = datetime.now() + timedelta(minutes=10)
-    async with db_pool.acquire() as conn:
-        await conn.execute(
-            "DELETE FROM login_codes WHERE user_id = $1 AND used = FALSE", telegram_id
-        )
-        await conn.execute("""
-            INSERT INTO login_codes (user_id, code, expires_at)
-            VALUES ($1, $2, $3)
-        """, telegram_id, code, expires_at)
-    return code
 
 async def get_recent_transactions(telegram_id: int, limit: int = 8):
     async with db_pool.acquire() as conn:
@@ -2744,7 +2724,7 @@ def main_keyboard(user_id=None):
          InlineKeyboardButton("💳 Balanslar", callback_data="balances")],
         [InlineKeyboardButton("🗑️ Tozalash", callback_data="clear_month"),
          InlineKeyboardButton("📖 Qo'llanma", callback_data="guide")],
-        [InlineKeyboardButton("🌐 Web-kabinet", callback_data="web_cabinet")],
+        [miniapp_button()],
     ]
     if user_id == ADMIN_ID:
         buttons.append([InlineKeyboardButton("👑 Admin Panel", callback_data="admin_panel")])
@@ -2772,7 +2752,7 @@ def hisobot_keyboard():
         [InlineKeyboardButton("📋 Tarix", callback_data="history")],
         [InlineKeyboardButton("📅 Sana oralig'i hisoboti", callback_data="date_range_report")],
         [InlineKeyboardButton("📝 Oxirgi amaliyotlar", callback_data="recent")],
-        [InlineKeyboardButton("🌐 Web-kabinet", callback_data="web_cabinet")],
+        [miniapp_button()],
         [InlineKeyboardButton("◀️ Orqaga", callback_data="back_main")],
     ])
 
@@ -5464,60 +5444,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     elif data == "web_cabinet":
-        premium = await is_user_premium(user_id)
-        if not premium and user_id != ADMIN_ID:
-            await safe_edit(
-                "🌐 <b>Web Kabinet</b>\n\n"
-                "Bu funksiya faqat <b>premium</b> foydalanuvchilar uchun.\n\n"
-                "Premium obuna orqali moliyangizni web saytda keng ko'rinishda kuzating!",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💎 Premium olish", callback_data="premium")],
-                    [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
-                ])
-            )
+        # Eski "🌐 Web-kabinet" tugmali xabarlar uchun: web-kabinet o'rnini
+        # endi Telegram ichidagi Mini App egalladi (kirish kodi kerak emas).
+        if not WEBHOOK_URL.startswith("https://"):
+            await safe_edit("📊 Ilova hozircha sozlanmagan (WEBHOOK_URL https emas).")
             return
-        if not DASHBOARD_URL:
-            await safe_edit(
-                "🌐 <b>Web Kabinet</b>\n\n"
-                "⚠️ Dashboard hali sozlanmagan.\n\n"
-                "Admin sozlamalarida <b>DASHBOARD_URL</b> ni kiriting.",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
-                ])
-            )
-            return
-        try:
-            code = await create_login_code(user_id)
-        except Exception as e:
-            logger.error(f"create_login_code xatolik: {e}")
-            await safe_edit(
-                "🌐 <b>Web Kabinet</b>\n\n"
-                "❌ Kod yaratishda xatolik yuz berdi. Iltimos qaytadan urinib ko'ring.",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🔄 Qayta urinish", callback_data="web_cabinet")],
-                    [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
-                ])
-            )
-            return
-        # Bir bosishda kirish: ID va bir martalik kod havolaning o'zida —
-        # dashboard ularni o'qib, avtomatik kiritadi va URL'dan tozalaydi.
-        login_url = f"{DASHBOARD_URL}/?uid={user_id}&code={code}"
         await safe_edit(
-            f"🌐 <b>Web Kabinet</b>\n\n"
-            f"👇 <b>«Kabinetga kirish»</b> tugmasini bosing — avtomatik kirasiz.\n\n"
-            f"Agar qo'lda kirmoqchi bo'lsangiz:\n"
-            f"🔗 <b>Havola:</b> {DASHBOARD_URL}\n"
-            f"🆔 <b>Telegram ID:</b> <code>{user_id}</code>\n"
-            f"🔑 <b>Kirish kodi:</b> <code>{code}</code>\n\n"
-            f"⏱ Kod <b>10 daqiqa</b> amal qiladi va faqat bir marta ishlatiladi.",
+            "📊 <b>Oson Budget ilovasi</b>\n\n"
+            "Grafiklar, donut diagrammalar, hisoblar, qarzlar va oylik hisobot — "
+            "hammasi Telegram ichida. Pastdagi tugmani bosing.",
             parse_mode="HTML",
-            disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🚀 Kabinetga kirish", url=login_url)],
-                [InlineKeyboardButton("🔄 Yangi kod", callback_data="web_cabinet")],
+                [InlineKeyboardButton("📊 Ilovani ochish", web_app=WebAppInfo(url=miniapp_url("rep")))],
                 [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
             ])
         )
@@ -9654,6 +9592,21 @@ WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
 _tg_bot = None  # main() da Telegram bot tayyor bo'lgach o'rnatiladi
 
 
+# Chatga fayl/adminga chek yuboradigan amallar uchun oddiy cheklov:
+# (user_id, amal) -> oxirgi vaqt. Bitta worker, xotirada — yetarli.
+_app_last_action: dict = {}
+_APP_COOLDOWN = {"export": 10, "card": 60}
+
+
+def _app_throttled(uid: int, action: str) -> bool:
+    now = time.monotonic()
+    last = _app_last_action.get((uid, action), 0)
+    if now - last < _APP_COOLDOWN[action]:
+        return True
+    _app_last_action[(uid, action)] = now
+    return False
+
+
 def _app_json(data, status: int = 200) -> web.Response:
     return web.json_response(
         data, status=status,
@@ -9947,6 +9900,8 @@ async def app_export_csv(request: web.Request) -> web.Response:
         return err
     if _tg_bot is None:
         return _app_error("not_ready", "Bot hali tayyor emas", 503)
+    if _app_throttled(uid, "export"):
+        return _app_error("too_many", "Biroz kuting va qayta urinib ko'ring", 429)
     body = await _app_body(request)
     today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
     d_from = _app_parse_date(body.get("from"), today.replace(day=1))
@@ -9999,6 +9954,8 @@ async def app_pay_card(request: web.Request) -> web.Response:
         return _app_error("not_ready", "Bot hali tayyor emas", 503)
     if not CARD_NUMBER:
         return _app_error("not_available", "Karta orqali to'lov yoqilmagan", 400)
+    if _app_throttled(uid, "card"):
+        return _app_error("too_many", "Chek allaqachon yuborildi. Bir daqiqadan keyin qayta urinib ko'ring", 429)
     form = await request.post()
     plan_key = form.get("plan")
     upload = form.get("file")
@@ -10175,6 +10132,14 @@ async def main():
         # saqlaydi va pre_checkout_query (Stars to'lovi) kelmay qolishi mumkin.
         await app.bot.set_webhook(url=f"{WEBHOOK_URL}{webhook_path}",
                                   allowed_updates=Update.ALL_TYPES)
+        if WEBHOOK_URL.startswith("https://"):
+            # Chat pastidagi "Ilova" tugmasi — hamma foydalanuvchilar uchun
+            try:
+                await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                    text="Ilova", web_app=WebAppInfo(url=miniapp_url())))
+                print(f"✅ Mini App menyu tugmasi: {miniapp_url()}", flush=True)
+            except Exception as e:
+                print(f"⚠️ Menyu tugmasi o'rnatilmadi: {e}", flush=True)
         print(f"✅ [5/5] Webhook set: {WEBHOOK_URL}{webhook_path}", flush=True)
     except Exception as e:
         print(f"⚠️ Webhook xatolik (bot ishlaydi): {e}", flush=True)

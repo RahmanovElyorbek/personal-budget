@@ -60,6 +60,7 @@ def auth(uid, first_name="Test", age=0):
 
 @pytest.fixture
 async def client(db, monkeypatch):
+    monkeypatch.setattr(bot, "_app_last_action", {})
     fake = FakeBot()
     monkeypatch.setattr(bot, "_tg_bot", fake)
     app = web.Application(client_max_size=12 * 1024 * 1024)
@@ -201,6 +202,8 @@ async def test_export_csv_goes_to_chat(client):
     text = kw["document"].decode("utf-8-sig")
     assert kw["chat_id"] == USER_A and text.splitlines()[0] == "Sana,Tur,Summa,Kategoriya,Hisob,Izoh"
     assert "Daromad,6500000,💼 Maosh,Karta,Oylik" in text
+    # darhol qayta bosilsa — 429 (chatga spam bo'lmasin)
+    assert (await client.post("/api/app/export", headers=auth(USER_A), json={})).status == 429
 
 
 async def test_stars_invoice_link(client):
