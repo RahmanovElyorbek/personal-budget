@@ -27,6 +27,10 @@ ko'chiring (keyin Railway'ga qo'yiladi):
 - `ADMIN_ID`
 - `DASHBOARD_URL` (bo'lsa)
 - `GUIDE_VIDEO_FILE_ID` (bo'lsa)
+- `CARD_NUMBER`, `CARD_OWNER` — karta orqali to'lov rekvizitlari (bo'sh bo'lsa,
+  botda faqat Telegram Stars varianti ko'rsatiladi)
+- `STARS_MONTHLY`, `STARS_QUARTERLY`, `STARS_YEARLY` — ixtiyoriy, Stars narxlari
+  (standart: 100 / 240 / 800 ⭐)
 - boshqa qo'shgan o'zgaruvchilaringiz
 
 > ⚠️ `DATABASE_URL` ni **aynan Render'dagidek** qoldiring. Agar Supabase'ning
