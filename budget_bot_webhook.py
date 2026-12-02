@@ -35,13 +35,14 @@ from aiohttp import web
 from services.classifier import classify_transactions
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup,
-    ReplyKeyboardMarkup, KeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton, LabeledPrice,
 )
 from telegram.ext import (
     Application,
     CommandHandler,
     MessageHandler,
     CallbackQueryHandler,
+    PreCheckoutQueryHandler,
     filters,
     ContextTypes,
 )
@@ -100,6 +101,38 @@ GUIDE_VIDEO_FILE_ID = os.environ.get("GUIDE_VIDEO_FILE_ID", "")
 PRICE_MONTHLY   = 25000
 PRICE_QUARTERLY = 60000
 PRICE_YEARLY    = 199000
+
+# Karta orqali to'lov rekvizitlari — kodda EMAS, hosting env'ida saqlanadi
+# (repo ochiq). CARD_NUMBER bo'sh bo'lsa, karta varianti ko'rsatilmaydi va
+# faqat Telegram Stars qoladi.
+CARD_NUMBER = os.environ.get("CARD_NUMBER", "").strip()
+CARD_OWNER  = os.environ.get("CARD_OWNER", "").strip()
+
+# Telegram Stars narxlari (XTR). Raqamli xizmatlar uchun Telegram rasmiy
+# talab qiladigan to'lov usuli. Env orqali o'zgartirish mumkin.
+STARS_MONTHLY   = int(os.environ.get("STARS_MONTHLY", "100"))
+STARS_QUARTERLY = int(os.environ.get("STARS_QUARTERLY", "240"))
+STARS_YEARLY    = int(os.environ.get("STARS_YEARLY", "800"))
+
+# Yagona tariflar jadvali — callback'lar ("pay_monthly" va h.k.) shu
+# kalitlarga bog'lanadi.
+PLANS = {
+    "monthly":   {"name": "Oylik",   "price": PRICE_MONTHLY,   "days": 30,  "stars": STARS_MONTHLY},
+    "quarterly": {"name": "3 Oylik", "price": PRICE_QUARTERLY, "days": 90,  "stars": STARS_QUARTERLY},
+    "yearly":    {"name": "Yillik",  "price": PRICE_YEARLY,    "days": 365, "stars": STARS_YEARLY},
+}
+
+def build_stars_payload(plan_key: str, telegram_id: int) -> str:
+    return f"premium:{plan_key}:{telegram_id}"
+
+def parse_stars_payload(payload: str):
+    """'premium:<plan>:<telegram_id>' -> (plan_key, telegram_id) yoki None."""
+    parts = (payload or "").split(":")
+    if len(parts) != 3 or parts[0] != "premium" or parts[1] not in PLANS:
+        return None
+    if not parts[2].isdigit():
+        return None
+    return parts[1], int(parts[2])
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -498,6 +531,20 @@ async def init_db():
                 created_at TIMESTAMP DEFAULT NOW()
             )
         """)
+        # Telegram Stars to'lovlari. charge_id UNIQUE — Telegram bir xil
+        # successful_payment'ni qayta yuborsa, premium ikki marta qo'shilmaydi;
+        # qaytarish (refund) kerak bo'lsa ham shu ID kerak bo'ladi.
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS star_payments (
+                id          SERIAL PRIMARY KEY,
+                telegram_id BIGINT NOT NULL,
+                plan        TEXT NOT NULL,
+                days        INTEGER NOT NULL,
+                stars       INTEGER NOT NULL,
+                charge_id   TEXT NOT NULL UNIQUE,
+                created_at  TIMESTAMP DEFAULT NOW()
+            )
+        """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS user_streaks (
                 telegram_id      BIGINT PRIMARY KEY REFERENCES users(telegram_id) ON DELETE CASCADE,
@@ -876,12 +923,20 @@ async def get_trial_days_left(telegram_id: int) -> int:
         return max(0, delta.days)
 
 async def activate_premium(telegram_id: int, days: int):
+    """Premiumni `days` kunga uzaytiradi. Faol premium bo'lsa — qolgan
+    muddat ustiga qo'shiladi (avval NOW()'dan hisoblanib, muddatidan oldin
+    to'lagan foydalanuvchi qolgan kunlarini yo'qotardi). Yangi
+    premium_until'ni qaytaradi."""
     async with db_pool.acquire() as conn:
-        await conn.execute("""
+        return await conn.fetchval("""
             UPDATE users
             SET is_premium = TRUE,
-                premium_until = NOW() + ($1 || ' days')::INTERVAL
+                premium_until = (CASE
+                    WHEN is_premium AND premium_until > NOW() THEN premium_until
+                    ELSE NOW()
+                END) + ($1 || ' days')::INTERVAL
             WHERE telegram_id = $2
+            RETURNING premium_until
         """, str(days), telegram_id)
 
 async def get_budget(telegram_id: int) -> float:
@@ -2965,14 +3020,20 @@ async def render_tx_card(telegram_id, tx_id):
 
 # ===================== TO'LOV =====================
 
-async def show_payment_screen(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = (
+async def show_payment_screen(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                              expired: bool = True):
+    header = (
         "⏰ <b>Sinov muddati tugadi!</b>\n\n"
         "Budget botdan foydalanishni davom ettirish uchun\n"
         "quyidagi tariflardan birini tanlang:\n\n"
-        "📅 Oylik    — <b>25,000 so'm</b>\n"
-        "📆 3 oylik  — <b>60,000 so'm</b>\n"
-        "🗓 Yillik   — <b>199,000 so'm</b>\n"
+        if expired else
+        "💎 <b>Premium tariflar</b>\n\n"
+    )
+    text = (
+        header +
+        f"📅 Oylik    — <b>{PRICE_MONTHLY:,} so'm</b> yoki {STARS_MONTHLY} ⭐\n"
+        f"📆 3 oylik  — <b>{PRICE_QUARTERLY:,} so'm</b> yoki {STARS_QUARTERLY} ⭐\n"
+        f"🗓 Yillik   — <b>{PRICE_YEARLY:,} so'm</b> yoki {STARS_YEARLY} ⭐\n"
     )
     if update.message:
         await update.message.reply_text(
@@ -2981,24 +3042,161 @@ async def show_payment_screen(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.callback_query.edit_message_text(
             text, parse_mode="HTML", reply_markup=payment_keyboard())
 
-async def notify_admin_payment(context, user_id, user_name, plan, price):
-    days_map = {"Oylik": 30, "3 Oylik": 90, "Yillik": 365}
-    days = days_map.get(plan, 30)
+async def notify_admin_payment(context, user_id, user_name, plan_key,
+                               photo_file_id=None, is_document=False):
+    """Karta to'lovi so'rovini adminga yuboradi. photo_file_id berilsa —
+    chek skrinshoti bilan (rasm/fayl + izoh + tugmalar)."""
+    plan = PLANS[plan_key]
     text = (
         f"💳 <b>Yangi to'lov so'rovi!</b>\n\n"
-        f"👤 Foydalanuvchi: <b>{user_name}</b>\n"
+        f"👤 Foydalanuvchi: <b>{html.escape(user_name or '')}</b>\n"
         f"🆔 ID: <code>{user_id}</code>\n"
-        f"📅 Tarif: <b>{plan}</b>\n"
-        f"💰 Summa: <b>{price:,} so'm</b>\n\n"
-        f"To'lovni qabul qiling va tasdiqlang:"
+        f"📅 Tarif: <b>{plan['name']}</b>\n"
+        f"💰 Summa: <b>{plan['price']:,} so'm</b>\n"
+        f"🧾 Chek: <b>{'ilova qilingan 👆' if photo_file_id else 'YUBORILMAGAN ⚠️'}</b>\n\n"
+        f"Bank ilovasida tushumni tekshirib, tasdiqlang:"
     )
     markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Tasdiqlash", callback_data=f"adm_confirm_{user_id}_{days}")],
+        [InlineKeyboardButton("✅ Tasdiqlash", callback_data=f"adm_confirm_{user_id}_{plan['days']}")],
         [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"adm_reject_{user_id}")],
     ])
-    await context.bot.send_message(
-        chat_id=ADMIN_ID, text=text, parse_mode="HTML", reply_markup=markup
+    if photo_file_id and is_document:
+        await context.bot.send_document(
+            chat_id=ADMIN_ID, document=photo_file_id, caption=text,
+            parse_mode="HTML", reply_markup=markup,
+        )
+    elif photo_file_id:
+        await context.bot.send_photo(
+            chat_id=ADMIN_ID, photo=photo_file_id, caption=text,
+            parse_mode="HTML", reply_markup=markup,
+        )
+    else:
+        await context.bot.send_message(
+            chat_id=ADMIN_ID, text=text, parse_mode="HTML", reply_markup=markup
+        )
+
+def plan_methods_keyboard(plan_key: str):
+    """Tarif tanlangach: karta (bo'lsa) va Stars tugmalari."""
+    plan = PLANS[plan_key]
+    rows = []
+    if CARD_NUMBER:
+        rows.append([InlineKeyboardButton("✅ Kartaga to'lov qildim",
+                                          callback_data=f"paid_pay_{plan_key}")])
+    rows.append([InlineKeyboardButton(f"⭐ Stars bilan to'lash — {plan['stars']} ⭐",
+                                      callback_data=f"paystars_{plan_key}")])
+    rows.append([InlineKeyboardButton("🔙 Tariflar", callback_data="pay_plans")])
+    return InlineKeyboardMarkup(rows)
+
+async def submit_payment_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                 photo_file_id: str, is_document: bool = False) -> bool:
+    """Foydalanuvchi karta to'lovi chekini yuborishini kutayotgan bo'lsak —
+    chekni adminga jo'natadi va True qaytaradi. Aks holda False (rasm
+    odatdagidek xarajat cheki sifatida tahlil qilinadi)."""
+    plan_key = context.user_data.pop("awaiting_payment_receipt", None)
+    if not plan_key or plan_key not in PLANS:
+        return False
+    user = update.effective_user
+    await notify_admin_payment(context, user.id, user.full_name, plan_key,
+                               photo_file_id=photo_file_id, is_document=is_document)
+    await update.message.reply_text(
+        "⏳ <b>Chek qabul qilindi!</b>\n\n"
+        "Admin to'lovni tekshirib, tez orada premiumni faollashtiradi.\n"
+        "Odatda <b>5-15 daqiqa</b> ichida.",
+        parse_mode="HTML",
     )
+    return True
+
+async def precheckout_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Stars to'lovi oldidan Telegram so'raydi: buyurtma hali amalda'mi?
+    10 soniya ichida javob berish shart."""
+    q = update.pre_checkout_query
+    parsed = parse_stars_payload(q.invoice_payload)
+    ok = (
+        parsed is not None
+        and parsed[1] == q.from_user.id
+        and q.currency == "XTR"
+        and q.total_amount == PLANS[parsed[0]]["stars"]
+    )
+    if ok:
+        await q.answer(ok=True)
+    else:
+        logger.warning(f"Stars pre-checkout rad etildi: user={q.from_user.id} "
+                       f"payload={q.invoice_payload!r} amount={q.total_amount}")
+        await q.answer(ok=False, error_message=(
+            "Bu hisob-faktura eskirgan. Botda tarifni qaytadan tanlang."))
+
+async def successful_payment_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Stars to'lovi muvaffaqiyatli — premium avtomatik yoqiladi."""
+    sp      = update.message.successful_payment
+    user    = update.effective_user
+    parsed  = parse_stars_payload(sp.invoice_payload)
+    if parsed is None:
+        logger.error(f"Stars: noma'lum payload {sp.invoice_payload!r} "
+                     f"charge={sp.telegram_payment_charge_id}")
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=(f"⚠️ <b>Stars to'lovi — payload tanilmadi!</b>\n"
+                  f"🆔 <code>{user.id}</code> | {sp.total_amount} ⭐\n"
+                  f"charge: <code>{sp.telegram_payment_charge_id}</code>\n"
+                  f"Premiumni qo'lda yoqing."),
+            parse_mode="HTML",
+        )
+        return
+    plan_key, _ = parsed
+    plan = PLANS[plan_key]
+    async with db_pool.acquire() as conn:
+        inserted = await conn.fetchval("""
+            INSERT INTO star_payments (telegram_id, plan, days, stars, charge_id)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (charge_id) DO NOTHING
+            RETURNING id
+        """, user.id, plan_key, plan["days"], sp.total_amount,
+            sp.telegram_payment_charge_id)
+    if inserted is None:
+        logger.info(f"Stars: takroriy successful_payment e'tiborsiz "
+                    f"({sp.telegram_payment_charge_id})")
+        return
+    until = await activate_premium(user.id, plan["days"])
+    until_txt = until.strftime("%d.%m.%Y") if until else ""
+    await update.message.reply_text(
+        f"🎉 <b>Premium faollashtirildi!</b>\n\n"
+        f"📅 Tarif: <b>{plan['name']}</b>\n"
+        f"⏳ Amal qiladi: <b>{until_txt}</b> gacha\n\n"
+        f"Rahmat! /start",
+        parse_mode="HTML",
+    )
+    try:
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=(f"⭐ <b>Stars to'lovi!</b>\n\n"
+                  f"👤 {html.escape(user.full_name or '')}\n"
+                  f"🆔 <code>{user.id}</code>\n"
+                  f"📅 {plan['name']} — {sp.total_amount} ⭐\n"
+                  f"✅ Premium avtomatik yoqildi ({until_txt} gacha)"),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.warning(f"Stars admin xabari yuborilmadi: {e}")
+
+async def paysupport_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/paysupport — Telegram Stars qoidalari bo'yicha majburiy buyruq."""
+    user = update.effective_user
+    await update.message.reply_text(
+        "🛟 <b>To'lov bo'yicha yordam</b>\n\n"
+        "So'rovingiz adminga yuborildi — tez orada shu chatda bog'lanamiz.\n"
+        "Muammoni batafsil yozib qoldirishingiz mumkin.",
+        parse_mode="HTML",
+    )
+    try:
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=(f"🛟 <b>/paysupport</b>\n"
+                  f"👤 {html.escape(user.full_name or '')}\n"
+                  f"🆔 <code>{user.id}</code>"),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.warning(f"paysupport admin xabari yuborilmadi: {e}")
 
 # ===================== HANDLERLAR =====================
 
@@ -3307,9 +3505,20 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _process_parsed_text(user_id, context, text, msg, label="Tanildi", emoji_prefix="🎤")
 
 
+async def receipt_document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Chek skrinshoti "fayl" sifatida yuborilsa (siqilmagan rasm)."""
+    # Chek kutilmayotgan bo'lsa — hech narsa qilmaymiz (avvalgi xatti-harakat).
+    await submit_payment_receipt(update, context, update.message.document.file_id,
+                                 is_document=True)
+
 async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Chek rasmi qabul qilib, GPT Vision orqali tahlil qiladi."""
     user_id = update.effective_user.id
+
+    # Karta to'lovi cheki kutilayotgan bo'lsa — premium tekshiruvidan OLDIN
+    # (muddati tugagan foydalanuvchi ham to'lov chekini yubora olishi kerak).
+    if await submit_payment_receipt(update, context, update.message.photo[-1].file_id):
+        return
 
     premium = await is_user_premium(user_id)
     if not premium:
@@ -3661,35 +3870,79 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
 
     # ---------- TO'LOV BLOKLARI (premiumdan oldin) ----------
-    if data in ("pay_monthly", "pay_quarterly", "pay_yearly"):
-        plans = {
-            "pay_monthly":   ("Oylik",   PRICE_MONTHLY,   30),
-            "pay_quarterly": ("3 Oylik", PRICE_QUARTERLY, 90),
-            "pay_yearly":    ("Yillik",  PRICE_YEARLY,    365),
-        }
-        plan_name, price, days = plans[data]
+    if data in ("pay_plans", "premium"):
+        await show_payment_screen(update, context, expired=False)
+        return
+
+    elif data in ("pay_monthly", "pay_quarterly", "pay_yearly"):
+        plan_key = data[len("pay_"):]
+        plan = PLANS[plan_key]
+        context.user_data.pop("awaiting_payment_receipt", None)
+        if CARD_NUMBER:
+            owner_line = f"👤 <b>Egasi:</b> {html.escape(CARD_OWNER)}\n" if CARD_OWNER else ""
+            text = (
+                f"💳 <b>{plan['name']} — {plan['price']:,} so'm</b>\n\n"
+                f"<b>1-usul: Karta (Click / Payme / bank ilovasi)</b>\n"
+                f"🏦 <b>Karta:</b> <code>{html.escape(CARD_NUMBER)}</code>\n"
+                f"{owner_line}"
+                f"To'lov qilgach «✅ Kartaga to'lov qildim» ni bosing va chek "
+                f"skrinshotini yuboring.\n\n"
+                f"<b>2-usul: Telegram Stars</b> — {plan['stars']} ⭐, "
+                f"premium darhol avtomatik yoqiladi."
+            )
+        else:
+            text = (
+                f"💎 <b>{plan['name']} — {plan['stars']} ⭐</b>\n\n"
+                f"Telegram Stars orqali to'lang — premium darhol avtomatik yoqiladi."
+            )
         await query.edit_message_text(
-            f"💳 <b>{plan_name} — {price:,} so'm</b>\n\n"
-            f"Quyidagi rekvizitga to'lov qiling:\n\n"
-            f"🏦 <b>Karta:</b> <code>9860 1604 3098 1169</code>\n"
-            f"👤 <b>Egasi:</b> Rahmanov Elyorbek\n\n"
-            f"To'lov qilgach pastdagi tugmani bosing 👇",
+            text, parse_mode="HTML", reply_markup=plan_methods_keyboard(plan_key))
+        return
+
+    elif data.startswith("paystars_"):
+        plan_key = data[len("paystars_"):]
+        if plan_key not in PLANS:
+            return
+        plan = PLANS[plan_key]
+        try:
+            await context.bot.send_invoice(
+                chat_id=user_id,
+                title=f"Oson Budget Premium — {plan['name']}",
+                description=(f"{plan['days']} kunlik premium: ovozli kiritish, chek "
+                             f"skaneri, PDF hisobotlar, web-kabinet va boshqalar."),
+                payload=build_stars_payload(plan_key, user_id),
+                provider_token="",
+                currency="XTR",
+                prices=[LabeledPrice(f"Premium {plan['name']}", plan["stars"])],
+            )
+        except Exception as e:
+            logger.error(f"Stars invoice yuborilmadi ({user_id}): {e}")
+            await safe_edit("❌ Hisob-faktura yaratilmadi. Birozdan keyin qayta urinib ko'ring.")
+        return
+
+    elif data.startswith("paid_pay_"):
+        plan_key = data[len("paid_pay_"):]
+        if plan_key not in PLANS:
+            return
+        context.user_data["awaiting_payment_receipt"] = plan_key
+        await query.edit_message_text(
+            "📸 <b>Chek skrinshotini yuboring</b>\n\n"
+            "Click / Payme / bank ilovasidagi to'lov chekining rasmini shu "
+            "chatga yuboring — admin tekshirib, premiumni yoqadi.",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("✅ To'lov qildim", callback_data=f"paid_{data}")
-            ]])
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📨 Cheksiz yuborish", callback_data=f"paidnorcpt_{plan_key}")],
+                [InlineKeyboardButton("🔙 Orqaga", callback_data=f"pay_{plan_key}")],
+            ])
         )
         return
 
-    elif data.startswith("paid_"):
-        plans = {
-            "paid_pay_monthly":   ("Oylik",   PRICE_MONTHLY),
-            "paid_pay_quarterly": ("3 Oylik", PRICE_QUARTERLY),
-            "paid_pay_yearly":    ("Yillik",  PRICE_YEARLY),
-        }
-        plan_name, price = plans.get(data, ("Oylik", PRICE_MONTHLY))
-        user_name = query.from_user.full_name
-        await notify_admin_payment(context, user_id, user_name, plan_name, price)
+    elif data.startswith("paidnorcpt_"):
+        plan_key = data[len("paidnorcpt_"):]
+        if plan_key not in PLANS:
+            return
+        context.user_data.pop("awaiting_payment_receipt", None)
+        await notify_admin_payment(context, user_id, query.from_user.full_name, plan_key)
         await query.edit_message_text(
             "⏳ <b>So'rovingiz yuborildi!</b>\n\n"
             "Admin to'lovni tekshirib, tez orada faollashtiradi.\n"
@@ -3698,32 +3951,49 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    elif data.startswith("adm_confirm_"):
-        parts = data.split("_")
-        target_id = int(parts[2])
-        days      = int(parts[3])
-        await activate_premium(target_id, days)
-        await query.edit_message_text(
-            f"✅ Premium faollashtirildi!\n🆔 {target_id} | 📅 {days} kun",
-            parse_mode="HTML"
-        )
-        await context.bot.send_message(
-            chat_id=target_id,
-            text="🎉 <b>Premium faollashtirildi!</b>\n\n"
-                 "Endi botdan to'liq foydalanishingiz mumkin.\n/start",
-            parse_mode="HTML"
-        )
-        return
+    elif data.startswith("adm_confirm_") or data.startswith("adm_reject_"):
+        # Faqat admin. callback_data'ni maxsus klient orqali soxtalashtirish
+        # mumkin — tekshiruvsiz har kim o'ziga premium yoqib olishi mumkin edi.
+        if user_id != ADMIN_ID:
+            logger.warning(f"Admin bo'lmagan foydalanuvchi {user_id} "
+                           f"'{data}' callback'ini yubordi — rad etildi")
+            return
 
-    elif data.startswith("adm_reject_"):
-        target_id = int(data.split("_")[2])
-        await query.edit_message_text(f"❌ Bekor qilindi. 🆔 {target_id}")
-        await context.bot.send_message(
-            chat_id=target_id,
-            text="❌ <b>To'lov tasdiqlanmadi.</b>\n\n"
-                 "Muammo bo'lsa admin bilan bog'laning.",
-            parse_mode="HTML"
-        )
+        async def admin_edit(text):
+            # Chekli so'rov rasm bo'lib keladi — uning matni "caption".
+            if query.message and (query.message.photo or query.message.document):
+                await query.edit_message_caption(caption=text, parse_mode="HTML")
+            else:
+                await query.edit_message_text(text, parse_mode="HTML")
+
+        parts = data.split("_")
+        try:
+            target_id = int(parts[2])
+            days      = int(parts[3]) if data.startswith("adm_confirm_") else 0
+        except (IndexError, ValueError):
+            return
+
+        if data.startswith("adm_confirm_"):
+            until = await activate_premium(target_id, days)
+            until_txt = until.strftime("%d.%m.%Y") if until else ""
+            await admin_edit(
+                f"✅ Premium faollashtirildi!\n🆔 {target_id} | 📅 {days} kun"
+                f" | ⏳ {until_txt} gacha")
+            await context.bot.send_message(
+                chat_id=target_id,
+                text="🎉 <b>Premium faollashtirildi!</b>\n\n"
+                     f"⏳ Amal qiladi: <b>{until_txt}</b> gacha\n\n"
+                     "Endi botdan to'liq foydalanishingiz mumkin.\n/start",
+                parse_mode="HTML"
+            )
+        else:
+            await admin_edit(f"❌ Bekor qilindi. 🆔 {target_id}")
+            await context.bot.send_message(
+                chat_id=target_id,
+                text="❌ <b>To'lov tasdiqlanmadi.</b>\n\n"
+                     "Muammo bo'lsa /paysupport orqali murojaat qiling.",
+                parse_mode="HTML"
+            )
         return
 
     # ---------- PREMIUM TEKSHIRUVI ----------
@@ -9480,9 +9750,13 @@ async def main():
     app.add_handler(CommandHandler("mcp_ochirish", mcp_ochirish_command))
     app.add_handler(CommandHandler("testreminder", admin_test_reminder))
     app.add_handler(CommandHandler("adminstats", admin_stats))
+    app.add_handler(CommandHandler("paysupport", paysupport_command))
+    app.add_handler(PreCheckoutQueryHandler(precheckout_handler))
+    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_handler))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.VOICE, voice_handler))
     app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
+    app.add_handler(MessageHandler(filters.Document.IMAGE, receipt_document_handler))
     app.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, video_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
 
@@ -9508,7 +9782,10 @@ async def main():
         print("⚠️ WEBHOOK_URL aniqlanmadi (WEBHOOK_URL yoki RAILWAY_PUBLIC_DOMAIN yo'q) — "
               "Railway'da Settings → Networking → Generate Domain qiling.", flush=True)
     try:
-        await app.bot.set_webhook(url=f"{WEBHOOK_URL}{webhook_path}")
+        # allowed_updates aniq beriladi — aks holda Telegram oldingi sozlamani
+        # saqlaydi va pre_checkout_query (Stars to'lovi) kelmay qolishi mumkin.
+        await app.bot.set_webhook(url=f"{WEBHOOK_URL}{webhook_path}",
+                                  allowed_updates=Update.ALL_TYPES)
         print(f"✅ [5/5] Webhook set: {WEBHOOK_URL}{webhook_path}", flush=True)
     except Exception as e:
         print(f"⚠️ Webhook xatolik (bot ishlaydi): {e}", flush=True)
