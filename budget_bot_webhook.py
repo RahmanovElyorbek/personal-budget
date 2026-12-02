@@ -20,7 +20,6 @@ import statistics
 import asyncio
 import asyncpg
 import tempfile
-import httpx
 import io
 import base64
 import hashlib
@@ -33,6 +32,7 @@ import calendar as cal_module
 from datetime import datetime, timedelta, date
 from aiohttp import web
 from services.classifier import classify_transactions
+from services.openai_client import chat_completion, transcribe_file
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup,
     ReplyKeyboardMarkup, KeyboardButton, LabeledPrice,
@@ -122,6 +122,43 @@ PLANS = {
     "yearly":    {"name": "Yillik",  "price": PRICE_YEARLY,    "days": 365, "stars": STARS_YEARLY},
 }
 
+# Kunlik AI limitlari (bitta foydalanuvchiga). Oddiy foydalanuvchi sezmaydi,
+# lekin skript bilan spam qilinsa OpenAI hisobini himoya qiladi. 0 = cheksiz.
+AI_DAILY_LIMITS = {
+    "voice":   int(os.environ.get("AI_VOICE_DAILY_LIMIT", "50")),
+    "receipt": int(os.environ.get("AI_RECEIPT_DAILY_LIMIT", "20")),
+    "text":    int(os.environ.get("AI_TEXT_DAILY_LIMIT", "200")),
+}
+AI_LIMIT_NAMES = {"voice": "ovozli xabar", "receipt": "chek skaneri", "text": "AI matn tahlili"}
+
+# (telegram_id, kind) -> [sana (Toshkent), soni]. Xotirada — bitta worker
+# (WEB_CONCURRENCY=1); restartda nolga tushadi, bu xavfsiz tomonga xato.
+_ai_usage: dict = {}
+
+def ai_quota_take(telegram_id: int, kind: str) -> bool:
+    """Limit ichida bo'lsa hisoblagichni oshirib True, aks holda False.
+    Admin uchun limit yo'q."""
+    limit = AI_DAILY_LIMITS.get(kind, 0)
+    if limit <= 0 or telegram_id == ADMIN_ID:
+        return True
+    today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
+    entry = _ai_usage.get((telegram_id, kind))
+    if not entry or entry[0] != today:
+        entry = [today, 0]
+        _ai_usage[(telegram_id, kind)] = entry
+    if entry[1] >= limit:
+        return False
+    entry[1] += 1
+    return True
+
+def ai_limit_text(kind: str) -> str:
+    return (
+        f"⏳ <b>Bugungi limit tugadi</b>\n\n"
+        f"{AI_LIMIT_NAMES.get(kind, 'AI')}: kuniga {AI_DAILY_LIMITS.get(kind)} ta.\n"
+        f"Ertaga yana ishlaydi. Hozircha menyudagi ➕ Daromad / ➖ Xarajat "
+        f"tugmalari orqali qo'lda kiritishingiz mumkin."
+    )
+
 def build_stars_payload(plan_key: str, telegram_id: int) -> str:
     return f"premium:{plan_key}:{telegram_id}"
 
@@ -172,8 +209,8 @@ MONTH_NAMES = {
 }
 
 async def transcribe_voice(file_path: str) -> str:
-    """Ovozni matnga aylantiradi. gpt-4o-transcribe (o'zbek tilida aniqroq) ->
-    gpt-4o-mini-transcribe -> whisper-1 fallback zanjiri orqali."""
+    """Ovozni matnga aylantiradi. Standart zanjir: gpt-transcribe ->
+    gpt-4o-transcribe -> whisper-1 (oxirgi ikkisi 2027-02-26 da o'chadi)."""
 
     whisper_prompt = (
         "Bu o'zbek tilida aytilgan moliyaviy ovoz xabari. Foydalanuvchi kunlik "
@@ -186,37 +223,11 @@ async def transcribe_voice(file_path: str) -> str:
         "'Oyligimni oldim, uch million besh yuz ming so'm.'"
     )
 
-    for model in ("gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1"):
-        # "uz" tili kodi OpenAI validatsiyasida rad etilishi mumkin — shu holatda
-        # language parametrisiz (avtomatik aniqlash + prompt orqali til maslahati)
-        # bilan qayta urinamiz.
-        for use_language in (True, False):
-            try:
-                data = {"model": model, "prompt": whisper_prompt, "temperature": 0}
-                if use_language:
-                    data["language"] = "uz"
-                async with httpx.AsyncClient(timeout=30) as client:
-                    with open(file_path, "rb") as f:
-                        response = await client.post(
-                            "https://api.openai.com/v1/audio/transcriptions",
-                            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                            files={"file": ("voice.ogg", f, "audio/ogg")},
-                            data=data,
-                        )
-                    if response.status_code == 200:
-                        text = response.json().get("text", "")
-                        logger.info(f"🎤 {model} (lang={use_language}): '{text}'")
-                        if text and len(text.strip()) > 3:
-                            return text
-                    else:
-                        logger.warning(f"{model} (lang={use_language}) xato: {response.text}")
-                        if "language" not in response.text.lower():
-                            break  # boshqa turdagi xato — language'siz qayta urinish foydasiz
-            except Exception as e:
-                logger.warning(f"{model} (lang={use_language}) exception: {e}")
-
-    logger.error("Transcribe: barcha modellar muvaffaqiyatsiz")
-    return ""
+    # Modellar zanjiri va parametr moslashuvi services/openai_client.py'da
+    # (OPENAI_TRANSCRIBE_MODELS env orqali boshqariladi).
+    text, _model = await transcribe_file(OPENAI_API_KEY, file_path, whisper_prompt,
+                                         language="uz")
+    return text
 
 async def parse_voice_transactions(text: str) -> list:
     """Matndan tranzaksiya ajratadi. Ovoz VA yozma xabar — ikkalasi ham shu
@@ -236,7 +247,7 @@ async def parse_voice_transactions(text: str) -> list:
 
 
 async def analyze_receipt_image(image_bytes: bytes) -> dict:
-    """Chek rasmini GPT-4o-mini Vision orqali tahlil qiladi.
+    """Chek rasmini Vision modeli (OPENAI_CHAT_MODEL) orqali tahlil qiladi.
     type, amount, category, note qaytaradi."""
 
     image_b64 = base64.b64encode(image_bytes).decode("utf-8")
@@ -270,69 +281,49 @@ async def analyze_receipt_image(image_bytes: bytes) -> dict:
     )
 
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {OPENAI_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": "gpt-4o-mini",
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": "Bu chekni tahlil qil va JSON qaytar."
-                                },
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": f"data:image/jpeg;base64,{image_b64}"
-                                    }
-                                }
-                            ]
-                        }
+        content = await chat_completion(
+            OPENAI_API_KEY,
+            [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Bu chekni tahlil qil va JSON qaytar."},
+                        {"type": "image_url",
+                         "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
                     ],
-                    "temperature": 0.1,
-                    "max_tokens": 500,
-                    "response_format": {"type": "json_object"},
-                }
-            )
+                },
+            ],
+            temperature=0.1, max_tokens=500, json_mode=True, timeout=60,
+            purpose="receipt",
+        )
+        if content is None:
+            return {"success": False, "error": "api_error"}
+        logger.info(f"📸 GPT receipt response: {content}")
 
-            if response.status_code != 200:
-                logger.error(f"GPT Vision error: {response.text}")
-                return {"success": False, "error": "api_error"}
+        parsed = json.loads(content)
 
-            content = response.json()["choices"][0]["message"]["content"]
-            logger.info(f"📸 GPT receipt response: {content}")
+        if "error" in parsed:
+            return {"success": False, "error": parsed["error"]}
 
-            parsed = json.loads(content)
+        amount = float(parsed.get("amount", 0))
+        if amount <= 0:
+            return {"success": False, "error": "amount_not_detected"}
 
-            if "error" in parsed:
-                return {"success": False, "error": parsed["error"]}
+        category = parsed.get("category", "📦 Boshqa")
+        if category not in EXPENSE_CATEGORIES:
+            logger.warning(f"Invalid category from GPT: {category}")
+            category = "📦 Boshqa"
 
-            amount = float(parsed.get("amount", 0))
-            if amount <= 0:
-                return {"success": False, "error": "amount_not_detected"}
-
-            category = parsed.get("category", "📦 Boshqa")
-            if category not in EXPENSE_CATEGORIES:
-                logger.warning(f"Invalid category from GPT: {category}")
-                category = "📦 Boshqa"
-
-            return {
-                "success": True,
-                "type": "expense",
-                "amount": amount,
-                "category": category,
-                "merchant": parsed.get("merchant", ""),
-                "note": parsed.get("note", "")[:200],
-                "confidence": parsed.get("confidence", "medium"),
-            }
+        return {
+            "success": True,
+            "type": "expense",
+            "amount": amount,
+            "category": category,
+            "merchant": parsed.get("merchant", ""),
+            "note": parsed.get("note", "")[:200],
+            "confidence": parsed.get("confidence", "medium"),
+        }
 
     except Exception as e:
         logger.error(f"Receipt analysis error: {e}")
@@ -1820,27 +1811,11 @@ async def get_health_score_explanation(scores_now: dict, scores_prev: dict,
         f"FAQAT shu 3 jumlani yoz (har biri alohida qatorda), boshqa hech narsa qo'shma."
     )
 
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {OPENAI_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": "gpt-4o-mini",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.5,
-                    "max_tokens": 300,
-                },
-            )
-        if resp.status_code == 200:
-            return resp.json()["choices"][0]["message"]["content"].strip()
-        logger.warning(f"Health Score AI xato: {resp.status_code}")
-    except Exception as e:
-        logger.warning(f"Health Score AI exception: {e}")
-    return None
+    content = await chat_completion(
+        OPENAI_API_KEY, [{"role": "user", "content": prompt}],
+        temperature=0.5, max_tokens=300, purpose="health_score",
+    )
+    return content.strip() if content else None
 
 async def add_balance(telegram_id: int, name: str, bal_type: str, amount: float,
                        target_amount: "float | None" = None):
@@ -2237,27 +2212,11 @@ async def get_ai_financial_advice(transactions: list, period_name: str, user_nam
         f"5. O'zbek tilida, 200-250 so'z, oddiy va iliq uslubda yoz"
     )
 
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {OPENAI_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": "gpt-4o-mini",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.7,
-                    "max_tokens": 550,
-                },
-            )
-        if resp.status_code == 200:
-            return resp.json()["choices"][0]["message"]["content"].strip()
-        logger.warning(f"AI maslahat API xato: {resp.status_code}")
-    except Exception as e:
-        logger.warning(f"AI maslahat exception: {e}")
-    return None
+    content = await chat_completion(
+        OPENAI_API_KEY, [{"role": "user", "content": prompt}],
+        temperature=0.7, max_tokens=550, purpose="advice",
+    )
+    return content.strip() if content else None
 
 
 # ===================== PDF =====================
@@ -3489,14 +3448,26 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_payment_screen(update, context)
         return
 
+    if not ai_quota_take(user_id, "voice"):
+        await update.message.reply_text(ai_limit_text("voice"), parse_mode="HTML")
+        return
+
     msg = await update.message.reply_text("🎤 Ovoz tanilmoqda...")
 
     voice = update.message.voice
     file  = await context.bot.get_file(voice.file_id)
 
     with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tmp:
-        await file.download_to_drive(tmp.name)
-        text = await transcribe_voice(tmp.name)
+        tmp_path = tmp.name
+    try:
+        await file.download_to_drive(tmp_path)
+        text = await transcribe_voice(tmp_path)
+    finally:
+        # delete=False edi va fayl hech qachon o'chirilmasdi — diskda yig'ilib qolardi
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 
     if not text:
         await msg.edit_text("❌ Ovozni tanib bo'lmadi. Qaytadan urinib ko'ring.")
@@ -3523,6 +3494,10 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     premium = await is_user_premium(user_id)
     if not premium:
         await show_payment_screen(update, context)
+        return
+
+    if not ai_quota_take(user_id, "receipt"):
+        await update.message.reply_text(ai_limit_text("receipt"), parse_mode="HTML")
         return
 
     msg = await update.message.reply_text(
@@ -5696,6 +5671,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         # Erkin matnli tez kiritish (masalan "20 ming taksi") — ovozli
         # kiritish bilan bir xil GPT tahlilchisi ishlatiladi.
+        if not ai_quota_take(user_id, "text"):
+            await update.message.reply_text(ai_limit_text("text"), parse_mode="HTML")
+            return
         status_msg = await update.message.reply_text("🤖 Tahlil qilinmoqda...")
         await _process_parsed_text(user_id, context, text, status_msg,
                                     label="Kiritildi", emoji_prefix="✍️")

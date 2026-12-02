@@ -31,6 +31,13 @@ ko'chiring (keyin Railway'ga qo'yiladi):
   botda faqat Telegram Stars varianti ko'rsatiladi)
 - `STARS_MONTHLY`, `STARS_QUARTERLY`, `STARS_YEARLY` — ixtiyoriy, Stars narxlari
   (standart: 100 / 240 / 800 ⭐)
+- `OPENAI_CHAT_MODEL` (standart `gpt-6-luna`), `OPENAI_CHAT_FALLBACK_MODEL`
+  (standart `gpt-4o-mini`), `OPENAI_TRANSCRIBE_MODELS` (standart
+  `gpt-transcribe,gpt-4o-transcribe,whisper-1`) — ixtiyoriy. Yangi model
+  o'zbekchani yomon tushunsa, shu yerdan kodga tegmasdan eskisiga qaytariladi
+- `AI_VOICE_DAILY_LIMIT` (50), `AI_RECEIPT_DAILY_LIMIT` (20),
+  `AI_TEXT_DAILY_LIMIT` (200) — ixtiyoriy, bitta foydalanuvchiga kunlik AI
+  limiti (0 = cheksiz, admin uchun limit yo'q)
 - boshqa qo'shgan o'zgaruvchilaringiz
 
 > ⚠️ `DATABASE_URL` ni **aynan Render'dagidek** qoldiring. Agar Supabase'ning
