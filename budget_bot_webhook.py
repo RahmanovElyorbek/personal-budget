@@ -81,7 +81,12 @@ def _resolve_public_url() -> str:
             url = f"https://{domain}"
     if not url:
         url = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
-    return url.rstrip("/")
+    url = url.rstrip("/")
+    # Variable'ga domen "https://"siz yozilsa ham ishlasin: Telegram webhook'ni
+    # kechiradi, lekin Mini App (web_app) tugmalari faqat https bilan ishlaydi.
+    if url and not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    return url
 
 WEBHOOK_URL    = _resolve_public_url()
 PORT           = int(os.environ.get("PORT", 8080))
@@ -10140,7 +10145,8 @@ async def main():
                 print(f"✅ Mini App menyu tugmasi: {miniapp_url()}", flush=True)
             except Exception as e:
                 print(f"⚠️ Menyu tugmasi o'rnatilmadi: {e}", flush=True)
-        print(f"✅ [5/5] Webhook set: {WEBHOOK_URL}{webhook_path}", flush=True)
+        # Yo'lda BOT_TOKEN bor — log'ga ochiq yozilmasin
+        print(f"✅ [5/5] Webhook set: {WEBHOOK_URL}/webhook/<token>", flush=True)
     except Exception as e:
         print(f"⚠️ Webhook xatolik (bot ishlaydi): {e}", flush=True)
 

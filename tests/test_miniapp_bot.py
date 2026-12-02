@@ -61,3 +61,14 @@ async def test_app_page_and_assets_served():
         assert (await c.get("/app/assets/../../budget_bot_webhook.py")).status in (403, 404)
     finally:
         await c.close()
+
+
+def test_public_url_gets_https_scheme(monkeypatch):
+    # Railway'da WEBHOOK_URL domen sifatida (https'siz) yozilgan holat
+    monkeypatch.setenv("WEBHOOK_URL", "personal-budget-production.up.railway.app/")
+    assert bot._resolve_public_url() == "https://personal-budget-production.up.railway.app"
+    monkeypatch.setenv("WEBHOOK_URL", "https://x.example.com")
+    assert bot._resolve_public_url() == "https://x.example.com"
+    monkeypatch.delenv("WEBHOOK_URL")
+    monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "abc.up.railway.app")
+    assert bot._resolve_public_url() == "https://abc.up.railway.app"
