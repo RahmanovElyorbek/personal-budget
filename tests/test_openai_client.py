@@ -56,6 +56,7 @@ def unsupported(param):
 
 @pytest.fixture(autouse=True)
 def models(monkeypatch):
+    monkeypatch.setattr(oc, "_rejected_params", {})
     monkeypatch.setattr(oc, "CHAT_MODEL", "gpt-6-luna")
     monkeypatch.setattr(oc, "CHAT_FALLBACK_MODEL", "gpt-4o-mini")
     monkeypatch.setattr(oc, "REASONING_EFFORT", "low")
@@ -82,6 +83,9 @@ async def test_drops_rejected_temperature(monkeypatch):
     assert out == "ok"
     assert len(calls) == 2 and "temperature" not in calls[1]
     assert calls[1]["model"] == "gpt-6-luna"
+    # ikkinchi so'rovda rad etilgan parametr umuman yuborilmaydi — bitta chaqiruv
+    out = await oc.chat_completion("k", [{"role": "user", "content": "y"}], temperature=0.7)
+    assert out == "ok" and len(calls) == 3 and "temperature" not in calls[2]
 
 
 async def test_falls_back_when_model_gone(monkeypatch):
@@ -129,6 +133,9 @@ async def test_transcribe_chain_and_language(monkeypatch, tmp_path):
     text, model = await oc.transcribe_file("k", str(f), prompt="p", language="uz")
     assert (text, model) == ("yigirma ming taksi", "gpt-4o-transcribe")
     assert len(calls) == 3   # gpt-transcribe 404, 4o+language 400, 4o usiz 200
+    # keyingi safar gpt-4o-transcribe'ga language yuborilmaydi
+    await oc.transcribe_file("k", str(f), prompt="p", language="uz")
+    assert len(calls) == 5 and 'name="language"' not in calls[4]["_multipart"]
 
 
 def test_ai_quota(monkeypatch):

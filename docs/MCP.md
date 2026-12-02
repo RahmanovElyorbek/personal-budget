@@ -1,7 +1,7 @@
 # Oson Byudjet — MCP Server
 
 Bot bazasini AI (Claude va boshqa MCP mijozlar) bilan bevosita ulaydigan
-Model Context Protocol serveri. Manzil: `https://personal-budget-6mr0.onrender.com/mcp`.
+Model Context Protocol serveri. Manzil: `https://personal-budget-production-7cf53c79.up.railway.app/mcp`.
 
 33 ta tool: tranzaksiyalar, statistika, qarzlar, kategoriyalar, balanslar,
 sozlamalar, PDF hisobot. Barchasi premium obuna talab qiladi (`whoami` va
@@ -19,7 +19,7 @@ Claude ulanish oynasida faqat manzilni kiriting, qolganini Claude o'zi
 so'raydi:
 
 ```
-https://personal-budget-6mr0.onrender.com/mcp
+https://personal-budget-production-7cf53c79.up.railway.app/mcp
 ```
 
 Claude sizni brauzerda ulash sahifasiga yo'naltiradi. O'sha sahifada:
@@ -36,7 +36,7 @@ connector URL'ini ikkinchi marta qo'shishga yo'l qo'ymaydi. Ikkinchi
 hisob uchun manzilga ixtiyoriy raqam qo'shing:
 
 ```
-https://personal-budget-6mr0.onrender.com/mcp/2
+https://personal-budget-production-7cf53c79.up.railway.app/mcp/2
 ```
 
 (`2` — shunchaki Claude uchun boshqa URL sifatida ko'rinishi uchun, hech
@@ -50,7 +50,7 @@ Sozlamalar → **"🔗 AI'ga ulash"** tugmasini bosing (yoki botga
 qaytadi:
 
 ```
-https://personal-budget-6mr0.onrender.com/mcp/TOKEN_BU_YERGA
+https://personal-budget-production-7cf53c79.up.railway.app/mcp/TOKEN_BU_YERGA
 ```
 
 Shu manzilni connector/MCP-server maydoniga joylashtirish kifoya —
@@ -72,7 +72,7 @@ tayyor config bloki ham keladi:
 {
   "mcpServers": {
     "oson-byudjet": {
-      "url": "https://personal-budget-6mr0.onrender.com/mcp",
+      "url": "https://personal-budget-production-7cf53c79.up.railway.app/mcp",
       "headers": { "Authorization": "Bearer TOKEN_BU_YERGA" }
     }
   }
