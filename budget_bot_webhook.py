@@ -21,6 +21,8 @@ import asyncio
 import asyncpg
 import tempfile
 import io
+import csv
+from types import SimpleNamespace
 import base64
 import hashlib
 import hmac
@@ -33,9 +35,11 @@ from datetime import datetime, timedelta, date
 from aiohttp import web
 from services.classifier import classify_transactions
 from services.openai_client import chat_completion, transcribe_file
+from services.tg_webapp_auth import validate_init_data, InitDataError
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup,
     ReplyKeyboardMarkup, KeyboardButton, LabeledPrice,
+    WebAppInfo, MenuButtonWebApp,
 )
 from telegram.ext import (
     Application,
@@ -84,16 +88,18 @@ PORT           = int(os.environ.get("PORT", 8080))
 DATABASE_URL   = os.environ.get("DATABASE_URL", "")
 ADMIN_ID       = int(os.environ.get("ADMIN_ID", "8008645253"))
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
-# Web-kabinet manzili. "https://" yozilmay qolgan yoki oxirida "/" bo'lsa ham
-# to'g'ri ishlashi uchun normallashtiramiz (aks holda Telegram URL tugmasi
-# "Button_url_invalid" xatosini beradi).
-def _normalize_url(url: str) -> str:
-    url = (url or "").strip().rstrip("/")
-    if url and not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    return url
 
-DASHBOARD_URL  = _normalize_url(os.environ.get("DASHBOARD_URL", ""))
+def miniapp_url(tab: str = "") -> str:
+    """Mini App manzili (bot servisining o'zida, /app). tab: home|tx|rep|pro."""
+    return f"{WEBHOOK_URL}/app" + (f"#{tab}" if tab else "")
+
+def miniapp_button(text: str = "📊 Hisobot ilovasi", tab: str = "rep") -> InlineKeyboardButton:
+    """Mini App'ni ochuvchi tugma. Telegram web_app tugmasi faqat https
+    manzil bilan ishlaydi — mahalliy sinovda (WEBHOOK_URL yo'q) oddiy
+    callback tugmaga aylanadi."""
+    if WEBHOOK_URL.startswith("https://"):
+        return InlineKeyboardButton(text, web_app=WebAppInfo(url=miniapp_url(tab)))
+    return InlineKeyboardButton(text, callback_data="web_cabinet")
 
 # Qo'llanma videosi (file_id /getfile komandasi orqali olinadi)
 GUIDE_VIDEO_FILE_ID = os.environ.get("GUIDE_VIDEO_FILE_ID", "")
@@ -512,16 +518,6 @@ async def init_db():
             """)
         except Exception as e:
             logger.warning(f"ALTER TABLE balances (target_amount): {e}")
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS login_codes (
-                id         SERIAL PRIMARY KEY,
-                user_id    BIGINT REFERENCES users(telegram_id) ON DELETE CASCADE,
-                code       TEXT NOT NULL,
-                expires_at TIMESTAMP NOT NULL,
-                used       BOOLEAN DEFAULT FALSE,
-                created_at TIMESTAMP DEFAULT NOW()
-            )
-        """)
         # Telegram Stars to'lovlari. charge_id UNIQUE — Telegram bir xil
         # successful_payment'ni qayta yuborsa, premium ikki marta qo'shilmaydi;
         # qaytarish (refund) kerak bo'lsa ham shu ID kerak bo'ladi.
@@ -1191,19 +1187,6 @@ async def log_category_correction(telegram_id: int, original_text: str,
             )
     except Exception as e:
         logger.warning(f"category_corrections yozib bo'lmadi: {e}")
-
-async def create_login_code(telegram_id: int) -> str:
-    code = str(secrets.randbelow(900000) + 100000)
-    expires_at = datetime.now() + timedelta(minutes=10)
-    async with db_pool.acquire() as conn:
-        await conn.execute(
-            "DELETE FROM login_codes WHERE user_id = $1 AND used = FALSE", telegram_id
-        )
-        await conn.execute("""
-            INSERT INTO login_codes (user_id, code, expires_at)
-            VALUES ($1, $2, $3)
-        """, telegram_id, code, expires_at)
-    return code
 
 async def get_recent_transactions(telegram_id: int, limit: int = 8):
     async with db_pool.acquire() as conn:
@@ -2741,7 +2724,7 @@ def main_keyboard(user_id=None):
          InlineKeyboardButton("💳 Balanslar", callback_data="balances")],
         [InlineKeyboardButton("🗑️ Tozalash", callback_data="clear_month"),
          InlineKeyboardButton("📖 Qo'llanma", callback_data="guide")],
-        [InlineKeyboardButton("🌐 Web-kabinet", callback_data="web_cabinet")],
+        [miniapp_button()],
     ]
     if user_id == ADMIN_ID:
         buttons.append([InlineKeyboardButton("👑 Admin Panel", callback_data="admin_panel")])
@@ -2769,7 +2752,7 @@ def hisobot_keyboard():
         [InlineKeyboardButton("📋 Tarix", callback_data="history")],
         [InlineKeyboardButton("📅 Sana oralig'i hisoboti", callback_data="date_range_report")],
         [InlineKeyboardButton("📝 Oxirgi amaliyotlar", callback_data="recent")],
-        [InlineKeyboardButton("🌐 Web-kabinet", callback_data="web_cabinet")],
+        [miniapp_button()],
         [InlineKeyboardButton("◀️ Orqaga", callback_data="back_main")],
     ])
 
@@ -5461,60 +5444,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     elif data == "web_cabinet":
-        premium = await is_user_premium(user_id)
-        if not premium and user_id != ADMIN_ID:
-            await safe_edit(
-                "🌐 <b>Web Kabinet</b>\n\n"
-                "Bu funksiya faqat <b>premium</b> foydalanuvchilar uchun.\n\n"
-                "Premium obuna orqali moliyangizni web saytda keng ko'rinishda kuzating!",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💎 Premium olish", callback_data="premium")],
-                    [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
-                ])
-            )
+        # Eski "🌐 Web-kabinet" tugmali xabarlar uchun: web-kabinet o'rnini
+        # endi Telegram ichidagi Mini App egalladi (kirish kodi kerak emas).
+        if not WEBHOOK_URL.startswith("https://"):
+            await safe_edit("📊 Ilova hozircha sozlanmagan (WEBHOOK_URL https emas).")
             return
-        if not DASHBOARD_URL:
-            await safe_edit(
-                "🌐 <b>Web Kabinet</b>\n\n"
-                "⚠️ Dashboard hali sozlanmagan.\n\n"
-                "Admin sozlamalarida <b>DASHBOARD_URL</b> ni kiriting.",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
-                ])
-            )
-            return
-        try:
-            code = await create_login_code(user_id)
-        except Exception as e:
-            logger.error(f"create_login_code xatolik: {e}")
-            await safe_edit(
-                "🌐 <b>Web Kabinet</b>\n\n"
-                "❌ Kod yaratishda xatolik yuz berdi. Iltimos qaytadan urinib ko'ring.",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🔄 Qayta urinish", callback_data="web_cabinet")],
-                    [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
-                ])
-            )
-            return
-        # Bir bosishda kirish: ID va bir martalik kod havolaning o'zida —
-        # dashboard ularni o'qib, avtomatik kiritadi va URL'dan tozalaydi.
-        login_url = f"{DASHBOARD_URL}/?uid={user_id}&code={code}"
         await safe_edit(
-            f"🌐 <b>Web Kabinet</b>\n\n"
-            f"👇 <b>«Kabinetga kirish»</b> tugmasini bosing — avtomatik kirasiz.\n\n"
-            f"Agar qo'lda kirmoqchi bo'lsangiz:\n"
-            f"🔗 <b>Havola:</b> {DASHBOARD_URL}\n"
-            f"🆔 <b>Telegram ID:</b> <code>{user_id}</code>\n"
-            f"🔑 <b>Kirish kodi:</b> <code>{code}</code>\n\n"
-            f"⏱ Kod <b>10 daqiqa</b> amal qiladi va faqat bir marta ishlatiladi.",
+            "📊 <b>Oson Budget ilovasi</b>\n\n"
+            "Grafiklar, donut diagrammalar, hisoblar, qarzlar va oylik hisobot — "
+            "hammasi Telegram ichida. Pastdagi tugmani bosing.",
             parse_mode="HTML",
-            disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🚀 Kabinetga kirish", url=login_url)],
-                [InlineKeyboardButton("🔄 Yangi kod", callback_data="web_cabinet")],
+                [InlineKeyboardButton("📊 Ilovani ochish", web_app=WebAppInfo(url=miniapp_url("rep")))],
                 [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
             ])
         )
@@ -9639,6 +9580,429 @@ async def oauth_token_handler(request: web.Request) -> web.Response:
     return web.json_response({"error": "unsupported_grant_type"}, status=400)
 
 
+# ===================== MINI APP (Telegram WebApp) =====================
+# Telegram ichida ochiladigan ilova: webapp/ papkasidagi statik fayllar +
+# /api/app/* JSON API. Eski Streamlit web-kabinet o'rnini bosadi.
+# Kirish: Telegram initData imzosi (services/tg_webapp_auth.py) — ID/kod yo'q.
+# Ma'lumot o'zgartiruvchi amallar MCP qatlamidagi tayyor funksiyalardan
+# foydalanadi (_mcp_add_transaction, _mcp_replace_transaction, ...) — balans
+# va kategoriya qoidalari bot/MCP bilan bir xil bo'lishi uchun.
+
+WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
+_tg_bot = None  # main() da Telegram bot tayyor bo'lgach o'rnatiladi
+
+
+# Chatga fayl/adminga chek yuboradigan amallar uchun oddiy cheklov:
+# (user_id, amal) -> oxirgi vaqt. Bitta worker, xotirada — yetarli.
+_app_last_action: dict = {}
+_APP_COOLDOWN = {"export": 10, "card": 60}
+
+
+def _app_throttled(uid: int, action: str) -> bool:
+    now = time.monotonic()
+    last = _app_last_action.get((uid, action), 0)
+    if now - last < _APP_COOLDOWN[action]:
+        return True
+    _app_last_action[(uid, action)] = now
+    return False
+
+
+def _app_json(data, status: int = 200) -> web.Response:
+    return web.json_response(
+        data, status=status,
+        dumps=lambda o: json.dumps(o, default=str, ensure_ascii=False))
+
+
+def _app_error(code: str, message: str, status: int) -> web.Response:
+    return _app_json({"error": code, "message": message}, status)
+
+
+def _app_user(request: web.Request) -> dict:
+    """Authorization: tma <initData> -> Telegram user dict. Xato bo'lsa
+    HTTPUnauthorized ko'taradi."""
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("tma "):
+        raise web.HTTPUnauthorized(text=json.dumps({"error": "unauthorized"}),
+                                   content_type="application/json")
+    try:
+        return validate_init_data(auth[4:], BOT_TOKEN)
+    except InitDataError as e:
+        logger.info(f"Mini App: initData rad etildi ({e})")
+        raise web.HTTPUnauthorized(text=json.dumps({"error": "unauthorized"}),
+                                   content_type="application/json")
+
+
+def _app_tx_out(r) -> dict:
+    return {
+        "id": r["id"], "t": "i" if r["type"] == "income" else "e",
+        "a": float(r["amount"]), "c": r["category"] or "📦 Boshqa",
+        "cid": r["category_id"], "n": r["note"] or "",
+        "d": r["d"].isoformat(), "b": r["balance_id"],
+    }
+
+
+async def _app_tx_between(uid: int, d_from: date, d_to: date, limit: int = 3000) -> list:
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(f"""
+            SELECT id, type, amount, category, category_id, note, balance_id,
+                   DATE({_tz_col('date')}) AS d
+            FROM transactions
+            WHERE telegram_id = $1 AND is_deleted = FALSE
+              AND DATE({_tz_col('date')}) BETWEEN $2 AND $3
+            ORDER BY date DESC, id DESC
+            LIMIT $4
+        """, uid, d_from, d_to, limit)
+    return [_app_tx_out(r) for r in rows]
+
+
+async def _app_premium_info(uid: int) -> dict:
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT is_premium, premium_until FROM users WHERE telegram_id = $1", uid)
+    paid = bool(row and row["is_premium"] and row["premium_until"]
+                and row["premium_until"] > datetime.now())
+    active = uid == ADMIN_ID or await is_user_premium(uid)
+    return {
+        "active": active,
+        "paid": paid,
+        "paid_until": row["premium_until"].date().isoformat() if paid else None,
+        "trial_days_left": 0 if paid else await get_trial_days_left(uid),
+    }
+
+
+def _app_plans() -> list:
+    return [{"k": k, "name": p["name"], "price": p["price"], "days": p["days"],
+             "stars": p["stars"]} for k, p in PLANS.items()]
+
+
+def _app_month_bounds(month: str, today: date) -> "tuple[date, date]":
+    try:
+        y, m = (int(x) for x in month.split("-"))
+        first = date(y, m, 1)
+    except (ValueError, AttributeError):
+        first = today.replace(day=1)
+    last = date(first.year, first.month, cal_module.monthrange(first.year, first.month)[1])
+    return first, last
+
+
+async def app_bootstrap(request: web.Request) -> web.Response:
+    """Ilova ochilganda bitta so'rovda kerakli hamma narsa (tanlangan oy uchun)."""
+    tg = _app_user(request)
+    uid = tg["id"]
+    await ensure_user(uid, tg.get("first_name", ""))
+    today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
+    premium = await _app_premium_info(uid)
+    out = {
+        "user": {"id": uid, "name": tg.get("first_name", ""), "is_admin": uid == ADMIN_ID},
+        "premium": premium, "today": today.isoformat(), "plans": _app_plans(),
+        "card": {"number": CARD_NUMBER, "owner": CARD_OWNER} if CARD_NUMBER else None,
+    }
+    if not premium["active"]:
+        return _app_json(out)
+
+    first, last = _app_month_bounds(request.query.get("month", ""), today)
+    async with db_pool.acquire() as conn:
+        user_row = await conn.fetchrow("SELECT budget FROM users WHERE telegram_id = $1", uid)
+        streak = await conn.fetchval(
+            "SELECT current_streak FROM user_streaks WHERE telegram_id = $1", uid)
+        debts = await conn.fetch("""
+            (SELECT id, person_name, amount, direction, due_date, is_paid, note, balance_id
+             FROM debts WHERE telegram_id = $1 AND is_paid = FALSE)
+            UNION ALL
+            (SELECT id, person_name, amount, direction, due_date, is_paid, note, balance_id
+             FROM debts WHERE telegram_id = $1 AND is_paid = TRUE
+             ORDER BY created_at DESC LIMIT 30)
+        """, uid)
+        spend30 = await conn.fetch("""
+            SELECT balance_id, SUM(amount) AS s FROM transactions
+            WHERE telegram_id = $1 AND is_deleted = FALSE AND type = 'expense'
+              AND balance_id IS NOT NULL AND date >= NOW() - INTERVAL '30 days'
+            GROUP BY balance_id
+        """, uid)
+    cats = await _mcp_list_categories(uid, {"limit": 200})
+    out.update({
+        "month": first.strftime("%Y-%m"),
+        "days_in_month": last.day,
+        "budget": float(user_row["budget"] or 0) if user_row else 0.0,
+        "streak": streak or 0,
+        "tx": await _app_tx_between(uid, first, last),
+        "balances": [{"id": b["id"], "name": b["name"], "type": b["type"],
+                      "amount": float(b["amount"]),
+                      "goal": float(b["target_amount"]) if b.get("target_amount") else None}
+                     for b in await get_balances(uid)],
+        "debts": [{"id": d["id"], "p": d["person_name"], "a": float(d["amount"]),
+                   "dir": d["direction"], "due": d["due_date"].isoformat() if d["due_date"] else None,
+                   "paid": d["is_paid"], "n": d["note"] or "", "b": d["balance_id"]} for d in debts],
+        "spend30": {str(r["balance_id"]): float(r["s"]) for r in spend30},
+        "categories": [c for c in cats["items"] if c["parent_id"] is None],
+    })
+    return _app_json(out)
+
+
+async def _app_premium_or_error(uid: int):
+    info = await _app_premium_info(uid)
+    if not info["active"]:
+        return _app_error("premium_required", "Premium kerak", 402)
+    return None
+
+
+def _app_parse_date(s: str, default: date) -> date:
+    try:
+        return date.fromisoformat(s)
+    except (TypeError, ValueError):
+        return default
+
+
+async def app_transactions(request: web.Request) -> web.Response:
+    uid = _app_user(request)["id"]
+    if (err := await _app_premium_or_error(uid)):
+        return err
+    today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
+    d_from = _app_parse_date(request.query.get("from"), today.replace(day=1))
+    d_to = _app_parse_date(request.query.get("to"), today)
+    if d_from > d_to:
+        d_from, d_to = d_to, d_from
+    return _app_json({"tx": await _app_tx_between(uid, d_from, d_to)})
+
+
+async def _app_body(request: web.Request) -> dict:
+    try:
+        body = await request.json()
+        return body if isinstance(body, dict) else {}
+    except Exception:
+        return {}
+
+
+def _app_tx_params(body: dict) -> dict:
+    return {
+        "type": "income" if body.get("t") == "i" else "expense",
+        "amount": body.get("a"), "category_id": body.get("cid"),
+        "balance_id": body.get("b"), "note": (body.get("n") or "")[:200],
+        "date": body.get("d"),
+    }
+
+
+async def _app_mcp_result(res: dict) -> web.Response:
+    if res.get("error"):
+        status = 404 if res["error"] == "not_found" else 400
+        return _app_error(res["error"], res.get("message", ""), status)
+    return _app_json(res)
+
+
+async def app_tx_create(request: web.Request) -> web.Response:
+    uid = _app_user(request)["id"]
+    if (err := await _app_premium_or_error(uid)):
+        return err
+    return await _app_mcp_result(await _mcp_add_transaction(uid, _app_tx_params(await _app_body(request))))
+
+
+async def app_tx_update(request: web.Request) -> web.Response:
+    uid = _app_user(request)["id"]
+    if (err := await _app_premium_or_error(uid)):
+        return err
+    params = _app_tx_params(await _app_body(request))
+    params["id"] = request.match_info["tx_id"]
+    return await _app_mcp_result(await _mcp_replace_transaction(uid, params))
+
+
+async def app_tx_delete(request: web.Request) -> web.Response:
+    uid = _app_user(request)["id"]
+    if (err := await _app_premium_or_error(uid)):
+        return err
+    return await _app_mcp_result(await _mcp_delete_transaction(uid, {"id": request.match_info["tx_id"]}))
+
+
+async def app_debt_paid(request: web.Request) -> web.Response:
+    """Qarz qaytarildi. balance_id berilsa — summa shu hisobga qo'shiladi
+    (gave) yoki undan yechiladi (took), botdagi kabi."""
+    uid = _app_user(request)["id"]
+    if (err := await _app_premium_or_error(uid)):
+        return err
+    try:
+        debt_id = int(request.match_info["debt_id"])
+    except ValueError:
+        return _app_error("validation_error", "id noto'g'ri", 400)
+    bal_id = (await _app_body(request)).get("b")
+    if bal_id is not None:
+        try:
+            bal_id = int(bal_id)
+        except (TypeError, ValueError):
+            return _app_error("validation_error", "balance_id noto'g'ri", 400)
+        if not any(b["id"] == bal_id for b in await get_balances(uid)):
+            return _app_error("not_found", "Hisob topilmadi", 404)
+    async with db_pool.acquire() as conn:
+        open_debt = await conn.fetchval(
+            "SELECT 1 FROM debts WHERE id = $1 AND telegram_id = $2 AND is_paid = FALSE", debt_id, uid)
+    if not open_debt:
+        return _app_error("not_found", "Ochiq qarz topilmadi", 404)
+    await mark_debt_paid(uid, debt_id, return_balance_id=bal_id)
+    return _app_json({"success": True})
+
+
+async def app_admin(request: web.Request) -> web.Response:
+    uid = _app_user(request)["id"]
+    if uid != ADMIN_ID:
+        return _app_error("forbidden", "Faqat admin uchun", 403)
+    async with db_pool.acquire() as conn:
+        s = await conn.fetchrow("""
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE is_premium AND premium_until > NOW()) AS paid,
+                   COUNT(*) FILTER (WHERE NOT (is_premium AND premium_until > NOW())
+                                    AND registered_at + INTERVAL '7 days' > NOW()) AS trial
+            FROM users""")
+        today_act = await conn.fetchval(f"""
+            SELECT COUNT(DISTINCT telegram_id) FROM transactions
+            WHERE DATE({_tz_col('date')}) = (NOW() AT TIME ZONE 'Asia/Tashkent')::date""")
+        week_act = await conn.fetchval(
+            "SELECT COUNT(DISTINCT telegram_id) FROM transactions WHERE date >= NOW() - INTERVAL '7 days'")
+        total_tx = await conn.fetchval("SELECT COUNT(*) FROM transactions WHERE is_deleted = FALSE")
+        open_debts = await conn.fetchval("SELECT COUNT(*) FROM debts WHERE is_paid = FALSE")
+        users30 = await conn.fetch(f"""
+            SELECT DATE({_tz_col('registered_at')}) AS d, COUNT(*) AS n FROM users
+            WHERE registered_at >= NOW() - INTERVAL '30 days' GROUP BY d""")
+        tx30 = await conn.fetch(f"""
+            SELECT DATE({_tz_col('date')}) AS d, COUNT(*) AS n FROM transactions
+            WHERE date >= NOW() - INTERVAL '30 days' AND is_deleted = FALSE GROUP BY d""")
+        top = await conn.fetch("""
+            SELECT category, COUNT(*) AS n FROM transactions
+            WHERE type = 'expense' AND is_deleted = FALSE
+            GROUP BY category ORDER BY n DESC LIMIT 6""")
+        today_agg = await conn.fetch(f"""
+            SELECT type, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s FROM transactions
+            WHERE is_deleted = FALSE
+              AND DATE({_tz_col('date')}) = (NOW() AT TIME ZONE 'Asia/Tashkent')::date
+            GROUP BY type""")
+        stars = await conn.fetchrow(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(stars), 0) AS s FROM star_payments")
+    today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
+    days = [today - timedelta(days=29 - i) for i in range(30)]
+    u_map = {r["d"]: r["n"] for r in users30}
+    t_map = {r["d"]: r["n"] for r in tx30}
+    agg = {r["type"]: [r["n"], float(r["s"])] for r in today_agg}
+    total, paid, trial = s["total"], s["paid"], s["trial"]
+    return _app_json({
+        "total": total, "paid": paid, "trial": trial, "today": today_act, "week": week_act,
+        "tx": total_tx, "debts": open_debts,
+        "newUsers": [u_map.get(d, 0) for d in days],
+        "txDaily": [t_map.get(d, 0) for d in days],
+        "plans": [["Premium", paid], ["Sinov davri", trial], ["Muddati tugagan", max(0, total - paid - trial)]],
+        "topCats": [[r["category"], r["n"]] for r in top],
+        "todayAgg": {"e": agg.get("expense", [0, 0]), "i": agg.get("income", [0, 0])},
+        "stars": {"count": stars["n"], "sum": stars["s"]},
+    })
+
+
+async def app_export_csv(request: web.Request) -> web.Response:
+    """Tanlangan oraliqdagi amaliyotlarni CSV qilib foydalanuvchining
+    chatiga yuboradi (Mini App ichidan fayl yuklash hamma klientda ishlamaydi)."""
+    uid = _app_user(request)["id"]
+    if (err := await _app_premium_or_error(uid)):
+        return err
+    if _tg_bot is None:
+        return _app_error("not_ready", "Bot hali tayyor emas", 503)
+    if _app_throttled(uid, "export"):
+        return _app_error("too_many", "Biroz kuting va qayta urinib ko'ring", 429)
+    body = await _app_body(request)
+    today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
+    d_from = _app_parse_date(body.get("from"), today.replace(day=1))
+    d_to = _app_parse_date(body.get("to"), today)
+    rows = await _app_tx_between(uid, min(d_from, d_to), max(d_from, d_to), limit=20000)
+    if body.get("type") in ("e", "i"):
+        rows = [r for r in rows if r["t"] == body["type"]]
+    bal_names = {b["id"]: b["name"] for b in await get_balances(uid)}
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Sana", "Tur", "Summa", "Kategoriya", "Hisob", "Izoh"])
+    for r in rows:
+        w.writerow([r["d"], "Daromad" if r["t"] == "i" else "Xarajat", int(r["a"]),
+                    r["c"], bal_names.get(r["b"], ""), r["n"]])
+    name = f"amaliyotlar_{min(d_from, d_to)}_{max(d_from, d_to)}.csv"
+    await _tg_bot.send_document(
+        chat_id=uid, document=buf.getvalue().encode("utf-8-sig"), filename=name,
+        caption=f"📄 {len(rows)} ta amaliyot ({min(d_from, d_to):%d.%m.%Y} – {max(d_from, d_to):%d.%m.%Y})")
+    return _app_json({"success": True, "count": len(rows)})
+
+
+async def app_pay_stars(request: web.Request) -> web.Response:
+    """Stars to'lovi uchun invoice havolasi — Mini App uni
+    Telegram.WebApp.openInvoice() bilan ochadi. To'lov o'tgach odatdagi
+    successful_payment_handler premiumni yoqadi (payload bir xil)."""
+    uid = _app_user(request)["id"]
+    if _tg_bot is None:
+        return _app_error("not_ready", "Bot hali tayyor emas", 503)
+    plan_key = (await _app_body(request)).get("plan")
+    if plan_key not in PLANS:
+        return _app_error("validation_error", "Tarif noto'g'ri", 400)
+    plan = PLANS[plan_key]
+    link = await _tg_bot.create_invoice_link(
+        title=f"Oson Budget Premium — {plan['name']}",
+        description=(f"{plan['days']} kunlik premium: ovozli kiritish, chek "
+                     f"skaneri, AI xulosalar, hisobotlar va boshqalar."),
+        payload=build_stars_payload(plan_key, uid),
+        provider_token="", currency="XTR",
+        prices=[LabeledPrice(f"Premium {plan['name']}", plan["stars"])],
+    )
+    return _app_json({"link": link})
+
+
+async def app_pay_card(request: web.Request) -> web.Response:
+    """Karta to'lovi cheki (multipart: plan + file) — adminga tasdiqlash
+    tugmalari bilan yuboriladi, xuddi chatdagi oqim kabi."""
+    tg = _app_user(request)
+    uid = tg["id"]
+    if _tg_bot is None:
+        return _app_error("not_ready", "Bot hali tayyor emas", 503)
+    if not CARD_NUMBER:
+        return _app_error("not_available", "Karta orqali to'lov yoqilmagan", 400)
+    if _app_throttled(uid, "card"):
+        return _app_error("too_many", "Chek allaqachon yuborildi. Bir daqiqadan keyin qayta urinib ko'ring", 429)
+    form = await request.post()
+    plan_key = form.get("plan")
+    upload = form.get("file")
+    if plan_key not in PLANS or not hasattr(upload, "file"):
+        return _app_error("validation_error", "Tarif yoki chek yo'q", 400)
+    data = upload.file.read(10 * 1024 * 1024 + 1)
+    if not data or len(data) > 10 * 1024 * 1024:
+        return _app_error("validation_error", "Chek 10 MB dan oshmasin", 400)
+    ctx = SimpleNamespace(bot=_tg_bot)
+    full_name = " ".join(x for x in (tg.get("first_name"), tg.get("last_name")) if x)
+    try:
+        await notify_admin_payment(ctx, uid, full_name, plan_key, photo_file_id=data)
+    except Exception as e:
+        logger.warning(f"Mini App chek rasm sifatida ketmadi ({e}) — fayl sifatida yuboraman")
+        await notify_admin_payment(ctx, uid, full_name, plan_key, photo_file_id=data, is_document=True)
+    try:
+        await _tg_bot.send_message(
+            chat_id=uid, parse_mode="HTML",
+            text="⏳ <b>Chek qabul qilindi!</b>\n\nAdmin to'lovni tekshirib, premiumni "
+                 "faollashtiradi. Odatda <b>5-15 daqiqa</b> ichida.")
+    except Exception:
+        pass
+    return _app_json({"success": True})
+
+
+async def app_index(request: web.Request) -> web.Response:
+    return web.FileResponse(os.path.join(WEBAPP_DIR, "index.html"),
+                            headers={"Cache-Control": "no-cache"})
+
+
+def setup_miniapp_routes(web_app: web.Application) -> None:
+    web_app.router.add_get("/app", app_index)
+    web_app.router.add_get("/app/", app_index)
+    web_app.router.add_static("/app/assets/", os.path.join(WEBAPP_DIR, "assets"),
+                              append_version=False)
+    web_app.router.add_get("/api/app/bootstrap", app_bootstrap)
+    web_app.router.add_get("/api/app/transactions", app_transactions)
+    web_app.router.add_post("/api/app/transactions", app_tx_create)
+    web_app.router.add_put("/api/app/transactions/{tx_id}", app_tx_update)
+    web_app.router.add_delete("/api/app/transactions/{tx_id}", app_tx_delete)
+    web_app.router.add_post("/api/app/debts/{debt_id}/paid", app_debt_paid)
+    web_app.router.add_get("/api/app/admin", app_admin)
+    web_app.router.add_post("/api/app/export", app_export_csv)
+    web_app.router.add_post("/api/app/pay/stars", app_pay_stars)
+    web_app.router.add_post("/api/app/pay/card", app_pay_card)
+
+
 # ===================== WEBHOOK =====================
 
 async def health(request):
@@ -9660,7 +10024,8 @@ async def main():
         return await webhook_handler(request, bot_ref["app"])
 
     # 1. Portni BIRINCHI ochamiz — hosting (Railway) healthcheck shu portni tekshiradi
-    web_app = web.Application()
+    # client_max_size: Mini App'dan karta to'lovi cheki (rasm) yuklanadi
+    web_app = web.Application(client_max_size=12 * 1024 * 1024)
     web_app.router.add_get("/", health)
     web_app.router.add_post(webhook_path, dynamic_webhook)
     web_app.router.add_get("/.well-known/mcp.json", mcp_manifest_handler)
@@ -9676,6 +10041,7 @@ async def main():
     web_app.router.add_post("/authorize", oauth_authorize_post_handler)
     web_app.router.add_get("/reports/{token}.pdf", mcp_pdf_report_handler)
     web_app.router.add_post("/token", oauth_token_handler)
+    setup_miniapp_routes(web_app)
 
     # access_log=None: MCP token endi URL segmenti sifatida ham keladi
     # ("/mcp/<token>" — "🔗 AI'ga ulash", header shart emas) va
@@ -9754,6 +10120,8 @@ async def main():
         return
 
     bot_ref["app"] = app  # endi 200 qaytariladi
+    global _tg_bot
+    _tg_bot = app.bot
 
     # 5. Webhook va scheduler
     if not WEBHOOK_URL:
@@ -9764,6 +10132,14 @@ async def main():
         # saqlaydi va pre_checkout_query (Stars to'lovi) kelmay qolishi mumkin.
         await app.bot.set_webhook(url=f"{WEBHOOK_URL}{webhook_path}",
                                   allowed_updates=Update.ALL_TYPES)
+        if WEBHOOK_URL.startswith("https://"):
+            # Chat pastidagi "Ilova" tugmasi — hamma foydalanuvchilar uchun
+            try:
+                await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                    text="Ilova", web_app=WebAppInfo(url=miniapp_url())))
+                print(f"✅ Mini App menyu tugmasi: {miniapp_url()}", flush=True)
+            except Exception as e:
+                print(f"⚠️ Menyu tugmasi o'rnatilmadi: {e}", flush=True)
         print(f"✅ [5/5] Webhook set: {WEBHOOK_URL}{webhook_path}", flush=True)
     except Exception as e:
         print(f"⚠️ Webhook xatolik (bot ishlaydi): {e}", flush=True)
