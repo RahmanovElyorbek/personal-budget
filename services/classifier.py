@@ -33,12 +33,11 @@ import logging
 import re
 from datetime import date, timedelta
 
-import httpx
+from services.openai_client import chat_completion
 
 logger = logging.getLogger(__name__)
 
-OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
-OPENAI_MODEL = "gpt-4o-mini"
+# Model nomi va zaxira zanjiri: services/openai_client.py (OPENAI_CHAT_MODEL env).
 
 # ===================== KATEGORIYALAR (o'zgarmas — mavjud DB yozuvlari va
 # tugma indekslariga bog'liq, tartib va matnni o'zgartirish TAQIQLANADI) ====
@@ -575,32 +574,19 @@ _FORCE_CATEGORY_PROMPT_TMPL = (
 
 async def _call_openai_json(system_prompt: str, user_text: str, api_key: str,
                              temperature: float = 0.0) -> "dict | None":
+    content = await chat_completion(
+        api_key,
+        [{"role": "system", "content": system_prompt},
+         {"role": "user", "content": user_text}],
+        temperature=temperature, json_mode=True, timeout=30, purpose="classifier",
+    )
+    if content is None:
+        return None
+    logger.info(f"🤖 GPT klassifikator javobi: {content}")
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                OPENAI_CHAT_URL,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": OPENAI_MODEL,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_text},
-                    ],
-                    "temperature": temperature,
-                    "response_format": {"type": "json_object"},
-                },
-            )
-            if response.status_code != 200:
-                logger.warning(f"GPT klassifikator xatosi: {response.text}")
-                return None
-            content = response.json()["choices"][0]["message"]["content"]
-            logger.info(f"🤖 GPT klassifikator javobi: {content}")
-            return json.loads(content)
+        return json.loads(content)
     except Exception as e:
-        logger.warning(f"GPT klassifikator so'rovida xato: {e}")
+        logger.warning(f"GPT klassifikator JSON xatosi: {e}")
         return None
 
 
@@ -610,32 +596,16 @@ async def _ai_force_category(segment_text: str, txn_type: str, api_key: str) -> 
     cats = [c for c in (EXPENSE_CATEGORIES if txn_type == "expense" else INCOME_CATEGORIES)
             if c not in (DEFAULT_EXPENSE_CATEGORY, DEFAULT_INCOME_CATEGORY)]
     prompt = _FORCE_CATEGORY_PROMPT_TMPL.format(options="\n".join(cats), text=segment_text)
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.post(
-                OPENAI_CHAT_URL,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": OPENAI_MODEL,
-                    "messages": [{"role": "system", "content": prompt}],
-                    "temperature": 0.0,
-                    "max_tokens": 20,
-                },
-            )
-            if response.status_code != 200:
-                logger.warning(f"GPT majburiy qayta so'rov xatosi: {response.text}")
-                return None
-            content = response.json()["choices"][0]["message"]["content"].strip()
-            for cat in cats:
-                if cat in content:
-                    return cat
-            return None
-    except Exception as e:
-        logger.warning(f"GPT majburiy qayta so'rov istisnosi: {e}")
+    content = await chat_completion(
+        api_key, [{"role": "system", "content": prompt}],
+        temperature=0.0, max_tokens=20, timeout=15, purpose="force_category",
+    )
+    if not content:
         return None
+    for cat in cats:
+        if cat in content:
+            return cat
+    return None
 
 
 # ===================== 3-QATLAM: VALIDATSIYA =====================
