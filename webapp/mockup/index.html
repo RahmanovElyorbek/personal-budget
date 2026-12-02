@@ -68,13 +68,13 @@ main.pro{padding-bottom:150px}
 .sec h2{font-size:18px;margin:0;font-weight:800;letter-spacing:-.01em}
 .sec button{border:0;background:none;color:var(--inc);font-weight:700;font-size:14px;padding:8px 0}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:6px 14px}
-.cat{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.cat{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
 .cat:last-child{border-bottom:0}
-.cat .e{font-size:18px;grid-row:span 2}
+.cat .ci{grid-row:span 2;width:36px;height:36px;border-radius:11px}
 .cat .n{font-weight:600;font-size:15px}
 .cat .v{font-weight:800;font-size:15px;white-space:nowrap;text-align:right}
 .cat .bar{grid-column:2/4;height:6px;border-radius:9px;background:var(--line);overflow:hidden}
-.cat .bar i{display:block;height:100%;background:var(--exp);border-radius:9px}
+.cat .bar i{display:block;height:100%;background:var(--cc);border-radius:9px}
 .bals{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:4px;scrollbar-width:none}
 .bal{flex:0 0 150px;scroll-snap-align:start;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px}
 .bal span{font-size:13px;color:var(--mut);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -88,7 +88,19 @@ main.pro{padding-bottom:150px}
 .debts small{display:block;font-size:13px;color:var(--mut);margin-top:2px}
 .tx{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);width:100%;text-align:left;background:none;border-left:0;border-right:0;border-top:0}
 .panel .tx:last-child{border-bottom:0}
-.tx .ic{width:40px;height:40px;border-radius:12px;background:var(--app);display:grid;place-items:center;font-size:19px}
+.ci{--cl:light-dark(var(--c),color-mix(in srgb,var(--c) 65%,#fff));width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:color-mix(in srgb,var(--c) 15%,var(--card));color:var(--cl);flex:none}
+.ci svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.chips .ci{width:24px;height:24px;border-radius:7px;background:none}
+.chips .ci svg{width:17px;height:17px}
+.chips button{display:inline-flex;align-items:center;gap:4px}
+.chips button[aria-pressed=true] .ci{color:#fff}
+.fig{position:relative;height:170px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.fig text{font:600 12px Manrope,system-ui,sans-serif;fill:var(--mut)}
+.chartcap{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--mut);padding:4px 0 8px}
+.chartcap b{color:var(--ink)}
+.key{display:inline-flex;align-items:center;gap:5px}
+.key i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .tx .n{font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tx .m{font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tx .a{font-weight:800;white-space:nowrap;font-size:15px}
@@ -236,7 +248,6 @@ const esc = s => String(s).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">
 const fmt = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 const som = n => fmt(n) + " so'm";
 const mln = n => n >= 1e6 ? (Math.round(n / 1e4) / 100).toString().replace(".", ",") + " mln" : fmt(Math.round(n / 1000)) + " ming";
-const emo = c => c.split(" ")[0];
 const name = c => c.slice(c.indexOf(" ") + 1);
 const bal = k => BALS.find(b => b.k === k) || BALS[0];
 const MON = ["yanvar","fevral","mart","aprel","may","iyun","iyul","avgust","sentabr","oktabr","noyabr","dekabr"];
@@ -254,8 +265,44 @@ const icon = {
   flame: '<svg viewBox="0 0 24 24"><path d="M12 2s5 5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 1-3.5S9 11 11 11c0-4 1-9 1-9z"/></svg>'
 };
 
+const P = {
+  cart:'<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 3h2.6l2.3 11.2a1.5 1.5 0 0 0 1.5 1.2h8.6a1.5 1.5 0 0 0 1.5-1.1L21 7H6"/>',
+  car:'<path d="M5 17H4a1 1 0 0 1-1-1v-3.5l2-5A2 2 0 0 1 6.9 6h10.2a2 2 0 0 1 1.9 1.5l2 5V16a1 1 0 0 1-1 1h-1M9.5 17h5M3.5 12.5h17"/><circle cx="7.5" cy="17" r="2"/><circle cx="16.5" cy="17" r="2"/>',
+  home:'<path d="M3 10.5 12 3l9 7.5M5 9v11h14V9M10 20v-6h4v6"/>',
+  pill:'<rect x="2.5" y="8.5" width="19" height="7" rx="3.5" transform="rotate(-45 12 12)"/><path d="m8.5 8.5 7 7"/>',
+  ticket:'<path d="M3 7h18v3.5a1.5 1.5 0 0 0 0 3V17H3v-3.5a1.5 1.5 0 0 0 0-3z"/><path d="M14.5 7.5v2M14.5 11v2M14.5 14.5v2"/>',
+  shirt:'<path d="M8 3 3.5 5.5 5 10l2-1v12h10V9l2 1 1.5-4.5L16 3a4 4 0 0 1-8 0z"/>',
+  cap:'<path d="M2 9.5 12 5l10 4.5-10 4.5z"/><path d="M6 11.3V16c0 1.4 2.7 3 6 3s6-1.6 6-3v-4.7M22 9.5V15"/>',
+  bulb:'<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/>',
+  phone:'<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  gift:'<rect x="3.5" y="8" width="17" height="4" rx="1"/><path d="M5 12v8.5h14V12M12 8v12.5M12 8S10.5 3.5 8 4.2C6 4.8 7 8 12 8zM12 8s1.5-4.5 4-3.8C18 4.8 17 8 12 8z"/>',
+  dumbbell:'<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>',
+  plane:'<path d="M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0v5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z"/>',
+  box:'<path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9"/>',
+  case:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8.5 7V5.5A1.5 1.5 0 0 1 10 4h4a1.5 1.5 0 0 1 1.5 1.5V7M3 12.5h18"/>',
+  laptop:'<rect x="4.5" y="5" width="15" height="10" rx="1.5"/><path d="M2.5 19h19"/>',
+  trend:'<path d="m3 17 6-6 4 4 8-8M15 7h6v6"/>',
+  pct:'<path d="M19 5 5 19"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
+  tag:'<path d="M3 12.6V4a1 1 0 0 1 1-1h8.6L21 11.4a1.5 1.5 0 0 1 0 2.1L13.5 21a1.5 1.5 0 0 1-2.1 0z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+  coins:'<ellipse cx="9" cy="7" rx="6" ry="3"/><path d="M3 7v4c0 1.7 2.7 3 6 3s6-1.3 6-3V7M9 14v3c0 1.7 2.7 3 6 3s6-1.3 6-3v-4c0-1.6-2.4-2.9-5.5-3"/>',
+  dots:'<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>'
+};
+// Kategoriya nomi (emoji'siz) -> ikonka va rang. Bazada nomlar emoji bilan
+// saqlanadi ("🍔 Oziq-ovqat") — Mini App faqat ko'rinishni almashtiradi.
+const CAT = {
+  "Oziq-ovqat":["cart","#ef8a2b"],"Transport":["car","#2f7de1"],"Uy-joy":["home","#7a5af5"],
+  "Salomatlik":["pill","#e0456b"],"Ko'ngil ochar":["ticket","#c04fd8"],"Kiyim-kechak":["shirt","#14a3a0"],
+  "Ta'lim":["cap","#4f5bd5"],"Kommunal":["bulb","#d9a400"],"Aloqa":["phone","#0ea5c6"],
+  "Sovg'alar":["gift","#e65aa5"],"Sport":["dumbbell","#22a06b"],"Sayohat":["plane","#3b9be8"],
+  "Boshqa":["box","#7b8a84"],"Boshqalar":["dots","#7b8a84"],
+  "Maosh":["case","#178a55"],"Freelance":["laptop","#2f7de1"],"Investitsiya":["trend","#0f9d8a"],
+  "Sovg'a":["gift","#e65aa5"],"Bank foizi":["pct","#7a5af5"],"Sotish":["tag","#ef8a2b"],"Boshqa daromad":["coins","#7b8a84"]
+};
+const cinfo = c => CAT[name(c)] || ["box", "#7b8a84"];
+const ci = c => { const [k, col] = cinfo(c); return `<span class="ci" style="--c:${col}"><svg viewBox="0 0 24 24">${P[k]}</svg></span>`; };
+
 const txRow = x => `<button class="tx" data-act="edit" data-id="${x.id}">
-  <span class="ic">${emo(x.c)}</span>
+  ${ci(x.c)}
   <span><div class="n">${esc(x.n || name(x.c))}</div><div class="m">${esc(name(x.c))} · ${esc(bal(x.b).n)}</div></span>
   <span class="a ${x.t === "e" ? "e-" : "i-"}">${x.t === "e" ? "−" : "+"}${fmt(x.a)}</span></button>`;
 
@@ -268,9 +315,13 @@ function home() {
   const by = {};
   tx.filter(x => x.t === "e").forEach(x => by[x.c] = (by[x.c] || 0) + x.a);
   let cats = Object.entries(by).sort((a, b) => b[1] - a[1]);
-  if (cats.length > 6) cats = cats.slice(0, 5).concat([["📦 Boshqalar", cats.slice(5).reduce((s, c) => s + c[1], 0)]]);
+  if (cats.length > 6) cats = cats.slice(0, 5).concat([["· Boshqalar", cats.slice(5).reduce((s, c) => s + c[1], 0)]]);
   const max = cats.length ? cats[0][1] : 1;
   const over = proj - BUDGET;
+  const daily = Array(DAYS_IN).fill(0);
+  tx.filter(x => x.t === "e" && parse(x.d).m === TODAY.m).forEach(x => daily[parse(x.d).d - 1] += x.a);
+  S.daily = daily;
+  const overDays = daily.filter(v => v > BUDGET / DAYS_IN).length;
   return `
   <div class="row hello"><div><b>Salom, Elyorbek</b><span>17-dekabr, payshanba</span></div>
   <span class="streak">${icon.flame}12 kunlik seriya</span></div>
@@ -288,8 +339,14 @@ function home() {
     <div><span>Xarajat</span><b class="e-">${mln(spent)}</b></div>
     <div><span>Qoldiq</span><b>${mln(income - spent)}</b></div>
   </div>
+  <div class="sec"><h2>Kunlar bo'yicha</h2></div>
+  <div class="panel" style="padding:10px 12px 6px">
+    <div class="chartcap"><span><b>${overDays}</b> kun me'yordan oshgan</span>
+    <span><span class="key"><i style="background:var(--exp)"></i>oshgan</span> <span class="key"><i style="background:var(--inc)"></i>me'yorda</span></span></div>
+    <div class="fig" id="daily" aria-label="Dekabr oyi kunlik xarajatlari"></div>
+  </div>
   <div class="sec"><h2>Qayerga ketdi</h2><button data-tab="tx">Hammasi</button></div>
-  <div class="panel">${cats.map(([c, v]) => `<div class="cat"><span class="e">${emo(c)}</span><span class="n">${esc(name(c))}</span><span class="v">${fmt(v)}</span><span class="bar"><i style="width:${v / max * 100}%"></i></span></div>`).join("")}</div>
+  <div class="panel">${cats.map(([c, v]) => `<div class="cat" style="--cc:${cinfo(c)[1]}">${ci(c)}<span class="n">${esc(name(c))}</span><span class="v">${fmt(v)}</span><span class="bar"><i style="width:${v / max * 100}%"></i></span></div>`).join("")}</div>
   <div class="sec"><h2>Hisoblar</h2><span class="streak">${mln(BALS.filter(b => !b.goal).reduce((s, b) => s + b.a, 0))}</span></div>
   <div class="bals">${BALS.map(b => `<div class="bal"><span>${esc(b.n)}</span><b>${fmt(b.a)}</b>${b.goal ? `<div class="gb"><i style="width:${b.a / b.goal * 100}%"></i></div><span>${mln(b.goal)} maqsad</span>` : ""}</div>`).join("")}</div>
   <div class="sec"><h2>Qarzlar</h2></div>
@@ -352,12 +409,36 @@ function sheetHTML() {
   return `<div class="grab"></div><h3>${s.id ? "Amaliyotni tahrirlash" : "Yangi amaliyot"}</h3>
   <div class="seg s2">${[["e","Xarajat"],["i","Daromad"]].map(([k, l]) => `<button data-type="${k}" aria-pressed="${s.t === k}">${l}</button>`).join("")}</div>
   <div class="fld"><label for="amt">Summa, so'm</label><input class="amt" id="amt" inputmode="numeric" placeholder="0" value="${s.a ? fmt(s.a) : ""}"></div>
-  <div class="fld"><label>Kategoriya</label><div class="chips">${cats.map(c => `<button data-cat="${esc(c)}" aria-pressed="${s.c === c}">${esc(c)}</button>`).join("")}</div></div>
+  <div class="fld"><label>Kategoriya</label><div class="chips">${cats.map(c => `<button data-cat="${esc(c)}" aria-pressed="${s.c === c}">${ci(c)}${esc(name(c))}</button>`).join("")}</div></div>
   <div class="two"><div class="fld"><label for="bl">Hisob</label><select id="bl">${BALS.map(b => `<option value="${b.k}" ${s.b === b.k ? "selected" : ""}>${esc(b.n)}</option>`).join("")}</select></div>
   <div class="fld"><label for="dt">Sana</label><input id="dt" type="date" value="${s.d}"></div></div>
   <div class="fld"><label for="nt">Izoh</label><input id="nt" maxlength="80" placeholder="Masalan: Korzinka" value="${esc(s.n)}"></div>
   ${s.id ? "" : `<div class="hint">Tezroq yo'l: chatga «25 ming taksi» deb yozing yoki ovoz yuboring.</div>`}
   <div class="acts"><button class="btn" data-act="save">Saqlash</button>${s.id ? `<button class="ghost" data-act="del">O'chirish</button>` : ""}</div>`;
+}
+
+let chartRO = null;
+function drawDaily() {
+  const el = $("daily");
+  if (!el) return;
+  const W = el.clientWidth, H = el.clientHeight, L = 4, R = 4, T = 22, B = 22;
+  const norm = BUDGET / DAYS_IN, data = S.daily;
+  const top = Math.max(norm * 1.25, ...data) * 1.05;
+  const y = v => T + (H - T - B) * (1 - v / top);
+  const step = (W - L - R) / DAYS_IN, bw = Math.max(3, step * 0.62);
+  let g = "";
+  data.forEach((v, i) => {
+    const x = L + i * step + (step - bw) / 2, future = i + 1 > TODAY.d;
+    if (future) { g += `<rect x="${x}" y="${H - B - 3}" width="${bw}" height="3" rx="1.5" fill="var(--line)"/>`; return; }
+    const h = Math.max(3, H - B - y(v));
+    const col = v > norm ? "var(--exp)" : v > 0 ? "var(--inc)" : "var(--line)";
+    g += `<rect x="${x}" y="${H - B - h}" width="${bw}" height="${h}" rx="${Math.min(3, bw / 2)}" fill="${col}"${i + 1 === TODAY.d ? ' stroke="var(--ink)" stroke-width="1.5"' : ""}/>`;
+  });
+  const ny = y(norm);
+  g += `<line x1="${L}" x2="${W - R}" y1="${ny}" y2="${ny}" stroke="var(--mut)" stroke-dasharray="4 4" stroke-width="1"/>`;
+  g += `<text x="${W - R}" y="${ny - 6}" text-anchor="end" style="paint-order:stroke;stroke:var(--card);stroke-width:4px">kunlik me'yor ${mln(norm)}</text>`;
+  [1, 8, 15, 22, 29].forEach(d => { g += `<text x="${L + (d - 0.5) * step}" y="${H - 5}" text-anchor="middle">${d}</text>`; });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img">${g}</svg>`;
 }
 
 function render() {
@@ -370,6 +451,9 @@ function render() {
   mb.hidden = S.tab !== "pro";
   mb.textContent = S.method === "stars" ? `${p.st} Stars bilan to'lash` : `Davom etish: ${som(p.p)}`;
   for (const b of $("jump").children) b.setAttribute("aria-pressed", b.dataset.go === S.tab ? "true" : "false");
+  if (chartRO) chartRO.disconnect();
+  const fig = $("daily");
+  if (fig) { chartRO = new ResizeObserver(drawDaily); chartRO.observe(fig); }
   const q = $("q");
   if (q) q.addEventListener("input", () => { S.q = q.value; const pos = q.selectionStart; render(); const n = $("q"); n.focus(); n.setSelectionRange(pos, pos); });
 }
