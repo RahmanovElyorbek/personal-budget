@@ -45,6 +45,22 @@ REASONING_EFFORT = os.environ.get("OPENAI_REASONING_EFFORT", "low").strip()
 # Bir modelga ketma-ket nechta "parametrni olib tashlab qayta urinish" mumkin
 _MAX_PARAM_RETRIES = 4
 
+# Model rad etgan parametrlar xotirasi: {model: {param, ...}}. Birinchi rad
+# etilishdan keyin o'sha parametr shu modelga boshqa yuborilmaydi — aks holda
+# har so'rov oldin bitta keraksiz 400 javob olib, ~1 soniya yo'qotardi.
+# Jarayon qayta ishga tushganda tozalanadi (model yangilansa qayta o'rganiladi).
+_rejected_params: dict = {}
+
+
+def _remember_rejected(model: str, param: str) -> None:
+    _rejected_params.setdefault(model, set()).add(param)
+
+
+def _drop_known_rejected(model: str, payload: dict) -> dict:
+    for p in _rejected_params.get(model, ()):
+        payload.pop(p, None)
+    return payload
+
 
 def chat_models() -> list:
     """Urinish tartibidagi chat modellari (takrorlarsiz)."""
@@ -100,7 +116,8 @@ async def chat_completion(api_key: str, messages: list, *, temperature=None,
     (finish_reason=length), chegara kattalashtirilib bir marta qayta so'raladi.
     """
     for model in chat_models():
-        payload = _build_payload(model, messages, temperature, max_tokens, json_mode)
+        payload = _drop_known_rejected(
+            model, _build_payload(model, messages, temperature, max_tokens, json_mode))
         grew_budget = False
         for _ in range(_MAX_PARAM_RETRIES + 2):
             try:
@@ -138,6 +155,7 @@ async def chat_completion(api_key: str, messages: list, *, temperature=None,
             if bad:
                 logger.info(f"[openai:{purpose}] {model} '{bad}' parametrini qo'llamaydi — olib tashlab qayta urinaman")
                 payload.pop(bad, None)
+                _remember_rejected(model, bad)
                 continue
 
             logger.warning(f"[openai:{purpose}] {model} xato {resp.status_code}: {resp.text[:300]}")
@@ -157,6 +175,7 @@ async def transcribe_file(api_key: str, file_path: str, prompt: str,
         data = {"model": model, "prompt": prompt, "temperature": "0"}
         if language:
             data["language"] = language
+        _drop_known_rejected(model, data)
         for _ in range(_MAX_PARAM_RETRIES + 1):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
@@ -184,6 +203,7 @@ async def transcribe_file(api_key: str, file_path: str, prompt: str,
             if bad:
                 logger.info(f"[openai:transcribe] {model} '{bad}' ni qo'llamaydi — usiz qayta urinaman")
                 data.pop(bad, None)
+                _remember_rejected(model, bad)
                 continue
 
             logger.warning(f"[openai:transcribe] {model} xato {resp.status_code}: {resp.text[:300]}")
