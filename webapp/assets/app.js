@@ -172,6 +172,7 @@ function home() {
   return `
   <div class="row hello"><div><b>Salom, ${esc(B.user.name || "do'stim")}</b><span>${T.d}-${MON[T.m - 1]}, ${WD[new Date(T.y, T.m - 1, T.d).getDay()]}</span></div>
   ${B.streak ? `<span class="streak">${FLAME}${B.streak} kunlik seriya</span>` : ""}</div>
+  ${B.user.is_admin ? `<button class="admcard" data-go-rep="adm"><div>👑 Admin panel<span>Foydalanuvchilar, faollik, to'lovlar</span></div><i>›</i></button>` : ""}
   <section class="wallet"><div class="lbl">${MONC[T.m - 1]}da sarflandi</div>
     <div class="big">${fmt(spent)}<small>so'm</small></div>${wallet}</section>
   <div class="trio">
@@ -643,6 +644,7 @@ async function start() {
     await loadBoot();
     const h = location.hash.replace("#", "");
     if (["home", "tx", "rep", "pro"].includes(h)) S.tab = h;
+    if (h === "adm" && S.boot.user.is_admin) { S.tab = "rep"; S.rsec = "adm"; }
     render();
     if (S.tab === "tx") loadList().catch(fail);
   } catch (e) {
