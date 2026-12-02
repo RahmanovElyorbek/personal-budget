@@ -2506,7 +2506,7 @@ async def build_saved_card(telegram_id: int, txn_type: str, amount: float,
     category_name = category.split(" ", 1)[1] if " " in category else category
 
     text = (
-        f"✅ <b>Saqlandi</b>\n\n"
+        f"✅ <b>Yozib qo'ydim</b>\n\n"
         f"{category} · {direction_label}\n"
         f"<b>{amount_line}</b>\n"
         f"📅 {date_str}{note_line}\n\n"
@@ -3363,8 +3363,8 @@ async def _process_parsed_text(user_id, context, text, status_msg, label="Tanild
     if not transactions:
         await status_msg.edit_text(
             f"{emoji_prefix} <b>{label}:</b> {text}\n\n"
-            f"❌ Amaliyot aniqlanmadi.\n"
-            f"<i>Masalan: 'Non uchun 5000 so'm'</i>",
+            f"🤔 Bu yerdan summa topa olmadim.\n"
+            f"<i>Masalan: «Non uchun 5000 so'm» deb yozing yoki ayting.</i>",
             parse_mode="HTML"
         )
         return
@@ -3415,11 +3415,11 @@ async def _process_parsed_text(user_id, context, text, status_msg, label="Tanild
     if debt_summary:
         summary += debt_summary + "\n"
     if money_txns:
-        summary += f"📋 <b>{len(money_txns)} ta amaliyot topildi:</b>\n\n"
+        summary += f"📋 <b>{len(money_txns)} ta amaliyotni ajratdim:</b>\n\n"
         for i, t in enumerate(money_txns, 1):
             emoji = "📥" if t["type"] == "income" else "📤"
             summary += f"{i}. {emoji} {format_money(t['amount'])} — {t['category']}\n   <i>{t['note']}</i>\n"
-    summary += "\nHammasi qaysi balansga?"
+    summary += "\nQaysi hisobga yozib qo'yay?"
 
     bals = await get_balances(user_id)
     await status_msg.edit_text(
@@ -3440,7 +3440,7 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(ai_limit_text("voice"), parse_mode="HTML")
         return
 
-    msg = await update.message.reply_text("🎤 Ovoz tanilmoqda...")
+    msg = await update.message.reply_text("🎧 Eshityapman...")
 
     voice = update.message.voice
     file  = await context.bot.get_file(voice.file_id)
@@ -3458,10 +3458,10 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
 
     if not text:
-        await msg.edit_text("❌ Ovozni tanib bo'lmadi. Qaytadan urinib ko'ring.")
+        await msg.edit_text("😕 Ovozingizni yaxshi eshita olmadim. Yana bir bor, sekinroq aytib ko'ring.")
         return
 
-    await _process_parsed_text(user_id, context, text, msg, label="Tanildi", emoji_prefix="🎤")
+    await _process_parsed_text(user_id, context, text, msg, label="Eshitdim", emoji_prefix="🎧")
 
 
 async def receipt_document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3489,8 +3489,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     msg = await update.message.reply_text(
-        "📸 Chek qabul qilindi\n"
-        "🤖 Tahlil qilinmoqda... (5-10 soniya)"
+        "📸 Chekni oldim, o'qiyapman... (5-10 soniya)"
     )
 
     photo = update.message.photo[-1]
@@ -3501,8 +3500,8 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if len(image_bytes) > 10 * 1024 * 1024:
         await msg.edit_text(
-            "❌ Rasm hajmi juda katta (10MB dan ortiq).\n"
-            "Kichikroq rasm yuboring."
+            "😕 Rasm juda katta ekan (10 MB dan ortiq).\n"
+            "Kichikroq rasm yuboring, men o'qib beraman."
         )
         return
 
@@ -3511,15 +3510,15 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not result["success"]:
         error_messages = {
             "not_a_receipt": (
-                "❌ Bu chek emas ko'rinadi.\n\n"
-                "Iltimos, do'kon yoki to'lov chekining aniq rasmini yuboring."
+                "🤔 Bu chekka o'xshamayapti.\n\n"
+                "Do'kon yoki to'lov chekining aniq rasmini yuboring."
             ),
             "amount_not_detected": (
-                "❌ Chek summasini aniqlab bo'lmadi.\n\n"
-                "Rasm sifati past bo'lishi mumkin. Yorug' joyda, "
-                "to'g'ri burchakdan qaytadan suratga oling."
+                "😕 Chekdagi summani o'qiy olmadim.\n\n"
+                "Yorug' joyda, to'g'ri burchakdan qaytadan suratga olib "
+                "yuboring."
             ),
-            "api_error": "❌ Tahlil xizmatida xatolik. Birozdan keyin urinib ko'ring.",
+            "api_error": "😕 Hozir chekni o'qiy olmayapman. Birozdan keyin qayta yuboring.",
         }
         error_text = error_messages.get(
             result["error"],
@@ -4486,7 +4485,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_name = query.from_user.full_name
         month_str = datetime.now().strftime("%B %Y")
 
-        await query.answer("PDF tayyorlanmoqda...")
+        await query.answer("PDF tayyorlayapman...")
 
         pdf_bytes = generate_stats_pdf(user_name, stats, cat_stats, budget, month_str, transactions=txns)
 
@@ -4507,7 +4506,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ---------- AI MASLAHAT ----------
     elif data == "ai_advice":
         await query.edit_message_text(
-            "🤖 <b>AI tahlil qilinmoqda...</b>\n\n<i>Bir daqiqa sabr qiling...</i>",
+            "🤖 <b>Xarajatlaringizni tahlil qilyapman...</b>\n\n<i>Bir daqiqa sabr qiling</i>",
             parse_mode="HTML"
         )
         txns      = await get_month_transactions(user_id)
@@ -4546,7 +4545,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "ai_monthly":
         await query.edit_message_text(
-            "📈 <b>Oylik AI xulosa tayyorlanmoqda...</b>\n\n<i>Bir daqiqa sabr qiling...</i>",
+            "📈 <b>Oylik xulosangizni tayyorlayapman...</b>\n\n<i>Bir daqiqa sabr qiling</i>",
             parse_mode="HTML"
         )
         now = datetime.now()
@@ -4604,7 +4603,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "ai_weekly":
         await query.edit_message_text(
-            "📅 <b>Haftalik AI hisobot tayyorlanmoqda...</b>\n\n<i>Bir daqiqa sabr qiling...</i>",
+            "📅 <b>Haftalik hisobotingizni tayyorlayapman...</b>\n\n<i>Bir daqiqa sabr qiling</i>",
             parse_mode="HTML"
         )
         today      = datetime.now(pytz.timezone("Asia/Tashkent")).date()
@@ -4683,7 +4682,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "health_score":
         await query.edit_message_text(
-            "🏆 <b>Moliyaviy salomatlik hisoblanmoqda...</b>\n\n<i>Bir daqiqa sabr qiling...</i>",
+            "🏆 <b>Moliyaviy salomatligingizni hisoblayapman...</b>\n\n<i>Bir daqiqa sabr qiling</i>",
             parse_mode="HTML"
         )
         today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
@@ -4857,7 +4856,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         await query.edit_message_text(
-            f"⏳ <b>{start.strftime('%d.%m.%Y')} — {end.strftime('%d.%m.%Y')}</b> hisobot tayyorlanmoqda...",
+            f"⏳ <b>{start.strftime('%d.%m.%Y')} — {end.strftime('%d.%m.%Y')}</b> hisobotini tayyorlayapman...",
             parse_mode="HTML"
         )
 
@@ -5278,6 +5277,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("📊 Haftalik hisobot (test)", callback_data="admin_send_weekly")],
             [InlineKeyboardButton("💳 Barchaga balans qo'shish", callback_data="admin_fix_balances")],
             [InlineKeyboardButton("📢 Broadcast xabar", callback_data="admin_broadcast")],
+            [miniapp_button("📊 Grafiklar ilovada", "adm")],
             [InlineKeyboardButton("🔙 Bosh menyu", callback_data="back_main")],
         ])
         await query.edit_message_text(msg, parse_mode="HTML", reply_markup=markup)
@@ -5620,9 +5620,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not ai_quota_take(user_id, "text"):
             await update.message.reply_text(ai_limit_text("text"), parse_mode="HTML")
             return
-        status_msg = await update.message.reply_text("🤖 Tahlil qilinmoqda...")
+        status_msg = await update.message.reply_text("✍️ Yozib olyapman...")
         await _process_parsed_text(user_id, context, text, status_msg,
-                                    label="Kiritildi", emoji_prefix="✍️")
+                                    label="Tushundim", emoji_prefix="✍️")
         return
 
     if context.user_data.get("awaiting_broadcast"):
@@ -5922,7 +5922,7 @@ async def _save_debt(user_id, context, balance_id=None, reply_fn=None, via_query
                 bal_text = f"\n💳 Balans: <b>{bal['name']}</b> — {format_money(float(bal['amount']))} ({action})"
 
     msg = (
-        f"✅ <b>Qarz saqlandi!</b>\n\n"
+        f"✅ <b>Qarzni yozib qo'ydim</b>\n\n"
         f"{emoji} Men <b>{direction_text}</b>\n"
         f"👤 Ism: <b>{person}</b>\n"
         f"💰 Miqdor: <b>{format_money(amount)}</b>{due_text}{bal_text}"

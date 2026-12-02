@@ -147,7 +147,7 @@ main.pro{padding-bottom:calc(150px + env(safe-area-inset-bottom,0px))}
 .toast{position:absolute;left:16px;right:16px;bottom:calc(150px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--app);border-radius:14px;padding:12px 14px;font-size:14px;font-weight:600;opacity:0;transform:translateY(10px);transition:.2s;pointer-events:none;z-index:12}
 .toast.on{opacity:1;transform:none}
 .note{font-size:13px;color:var(--mut);margin-top:16px}
-.subseg{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:2px -16px 12px;padding:0 16px}
+.subseg{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 12px}
 .subseg button{flex:none;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 14px;font-weight:700;font-size:14px;min-height:40px;color:var(--mut)}
 .subseg button[aria-pressed=true]{background:var(--wal);border-color:var(--wal);color:#fff}
 .month{display:flex;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:10px}
@@ -213,3 +213,6 @@ main.pro{padding-bottom:calc(150px + env(safe-area-inset-bottom,0px))}
 .balpick{display:grid;gap:8px;margin-top:10px}
 .balpick button{display:flex;justify-content:space-between;align-items:center;border:1px solid var(--line);background:var(--app);border-radius:14px;padding:12px 14px;min-height:48px;font-weight:700}
 @media(prefers-reduced-motion:reduce){.skel{animation:none}}
+.admcard{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin:0 0 12px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;font-weight:800;text-align:left;min-height:52px}
+.admcard span{font-weight:600;font-size:13px;color:var(--mut);display:block}
+.admcard i{font-style:normal;color:var(--inc);font-size:20px}
