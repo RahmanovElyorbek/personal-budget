@@ -1443,18 +1443,19 @@ def debt_balance_prompt(debt: dict, balances: list) -> "tuple[str, InlineKeyboar
     person    = debt["person_name"]
     debt_id   = debt["id"]
     emoji     = "🔴" if direction == "gave" else "🟢"
-    action    = "qaytaradi → qo'shamiz" if direction == "gave" else "qaytaramiz → yechilamiz"
+    question  = ("💰 Pul <b>qaysi hisobga tushdi</b>?" if direction == "gave"
+                 else "💳 <b>Qaysi hisobdan</b> qaytardingiz?")
 
     msg = (
-        f"{emoji} <b>{person}</b> — <b>{format_money(amount)}</b>\n\n"
-        f"💳 Qaysi balansga <b>{action}</b>?"
+        f"{emoji} <b>{html.escape(str(person))}</b> — <b>{format_money(amount)}</b>\n\n"
+        f"{question}"
     )
     buttons = []
     for b in balances:
         type_emoji = BALANCE_TYPES.get(b["type"], "📦").split()[0]
         label = f"{type_emoji} {b['name']} — {format_money(float(b['amount']))}"
         buttons.append([InlineKeyboardButton(label, callback_data=f"debt_ret_bal_{debt_id}_{b['id']}")])
-    buttons.append([InlineKeyboardButton("⏭️ Balanssiz belgilash", callback_data=f"debt_ret_no_bal_{debt_id}")])
+    buttons.append([InlineKeyboardButton("⏭️ Hisobga yozilmasin", callback_data=f"debt_ret_no_bal_{debt_id}")])
     buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="debt_paid_list")])
     return msg, InlineKeyboardMarkup(buttons)
 
@@ -2562,7 +2563,7 @@ ONBOARDING_TIP = (
     "Menyu bosishingiz shart emas. Shunchaki yozing:\n"
     "   \"20 ming taksi\"\n"
     "   \"150000 oziq-ovqat\"\n\n"
-    "Yoki ovozli xabar yuboring — bot o'zi tushunadi 🎙\n\n"
+    "Yoki ovozli xabar yuboring — men o'zim tushunib olaman 🎙\n\n"
     "Sinab ko'ring 👇"
 )
 
@@ -2575,7 +2576,7 @@ TOUR_SLIDES = [
             "xabar yuboring:\n\n"
             "   \"20 ming taksi\"\n"
             "   \"150000 oziq-ovqat\"\n\n"
-            "Bot o'zi tushunadi va saqlaydi ✨"
+            "Men o'zim tushunib, yozib qo'yaman ✨"
         ),
     },
     {
@@ -2895,7 +2896,10 @@ def generate_calendar_keyboard(year: int, month: int, start_date=None, end_date=
 
 
 def generate_debt_date_keyboard(year: int, month: int, selected: date = None):
-    buttons = _build_calendar_grid(year, month, "dbt_", mark_date=selected)
+    quick = [InlineKeyboardButton("1 hafta", callback_data="dbt_q_7"),
+             InlineKeyboardButton("2 hafta", callback_data="dbt_q_14"),
+             InlineKeyboardButton("1 oy", callback_data="dbt_q_30")]
+    buttons = [quick] + _build_calendar_grid(year, month, "dbt_", mark_date=selected)
     if selected:
         buttons.append([
             InlineKeyboardButton(
@@ -2904,8 +2908,8 @@ def generate_debt_date_keyboard(year: int, month: int, selected: date = None):
             ),
         ])
     buttons.append([
-        InlineKeyboardButton("⏭️ Sana yo'q", callback_data="debt_skip_date"),
-        InlineKeyboardButton("❌ Bekor", callback_data="back_main"),
+        InlineKeyboardButton("⏭️ Muddatsiz", callback_data="debt_skip_date"),
+        InlineKeyboardButton("❌ Bekor", callback_data="dbt_cancel"),
     ])
     return InlineKeyboardMarkup(buttons)
 
@@ -3202,10 +3206,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_new:
         onboarding_text = (
             f"👋 Salom, <b>{user.first_name}</b>!\n\n"
-            f"💰 <b>Oson Byudjet</b> — shaxsiy moliya yordamchingiz.\n"
-            f"🎁 Sizga <b>7 kunlik bepul sinov</b> va avtomatik <b>Naqd</b> +\n"
-            f"<b>Karta</b> balanslari faollashtirildi.\n\n"
-            f"Boshlaymizmi? Birinchi xarajatingizni yozing 👇"
+            f"Men <b>Oson</b> — sizning shaxsiy moliya yordamchingizman. "
+            f"Pulingiz qayerga ketayotganini birga kuzatib boramiz.\n\n"
+            f"🎁 Sizga <b>7 kunlik bepul sinov</b> ochdim va <b>Naqd</b> hamda "
+            f"<b>Karta</b> hisoblarini tayyorlab qo'ydim.\n\n"
+            f"Boshlaymizmi? Birinchi xarajatingizni yozing yoki ovoz yuboring, "
+            f"men yozib boraman 👇"
         )
         await update.message.reply_text(
             onboarding_text, parse_mode="HTML",
@@ -3403,9 +3409,25 @@ async def _process_parsed_text(user_id, context, text, status_msg, label="Tanild
         )
         return
 
-    # Qarz(lar) va pul amaliyot(lar)ini balans tanlashga saqlaymiz
+    # Qarz(lar) — qo'lda kiritishdagi kabi to'liq so'rov bilan: avval
+    # qaytarish muddati, keyin pul qaysi hisobdan chiqdi/tushdi. Bir nechta
+    # qarz bo'lsa — navbat bilan; pul amaliyotlari (bo'lsa) qarzlardan keyin.
     if debts_new:
-        context.user_data["pending_debts"] = debts_new
+        context.user_data.pop("pending_debts", None)
+        if money_txns:
+            context.user_data["pending_txns"] = money_txns
+            context.user_data["pending_text"] = text
+        else:
+            context.user_data.pop("pending_txns", None)
+        context.user_data["debt_queue"] = debts_new[1:]
+        summary = f"{emoji_prefix} <b>{label}:</b> {html.escape(text)}\n\n━━━━━━━━━━━━━━━━━━━━\n{debt_summary}"
+        if money_txns:
+            summary += f"📋 Yana {len(money_txns)} ta amaliyot — qarzdan keyin so'rayman.\n"
+        summary += "\nAvval qarzni aniqlab olaylik 👇"
+        await status_msg.edit_text(summary, parse_mode="HTML")
+        await _start_voice_debt(user_id, context, debts_new[0])
+        return
+
     if money_txns:
         context.user_data["pending_txns"] = money_txns
     context.user_data["pending_text"] = text
@@ -3460,6 +3482,15 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not text:
         await msg.edit_text("😕 Ovozingizni yaxshi eshita olmadim. Yana bir bor, sekinroq aytib ko'ring.")
         return
+
+    # 2-bosqich: eshitganini ko'rsatib, yozib olayotganini bildiradi —
+    # foydalanuvchi yordamchi ishlayotganini ko'rib turadi
+    try:
+        await msg.edit_text(
+            f"🎧 <b>Eshitdim:</b> {html.escape(text)}\n\n✍️ Yozib olyapman...",
+            parse_mode="HTML")
+    except Exception:
+        pass
 
     await _process_parsed_text(user_id, context, text, msg, label="Eshitdim", emoji_prefix="🎧")
 
@@ -5181,37 +5212,41 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "dbt_x":
         await query.answer()
 
+    elif data.startswith("dbt_q_"):
+        if "debt_amount" not in context.user_data:
+            await query.edit_message_text("⌛ Bu so'rov eskirgan. Qarzni qaytadan ayting yoki yozing.")
+            return
+        days = int(data.split("_")[2])
+        due = datetime.now(pytz.timezone("Asia/Tashkent")).date() + timedelta(days=days)
+        for k in ("dbt_selected_date", "dbt_cal_year", "dbt_cal_month"):
+            context.user_data.pop(k, None)
+        await _ask_debt_balance(user_id, context, due_date=due, via_query=query)
+
+    elif data == "dbt_cancel":
+        _clear_debt_flow(context)
+        await query.edit_message_text(
+            "❌ Bekor qildim. Qarz yozilmadi.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Menyu", callback_data="back_main")]]))
+
     elif data.startswith("dbt_p_") or data.startswith("dbt_n_"):
         parts = data.split("_")
         year, month = int(parts[2]), int(parts[3])
         context.user_data["dbt_cal_year"]  = year
         context.user_data["dbt_cal_month"] = month
-        selected = context.user_data.get("dbt_selected_date")
-        amount   = context.user_data.get("debt_amount", 0)
-        person   = context.user_data.get("debt_person", "")
-        await query.edit_message_text(
-            f"💰 Miqdor: <b>{format_money(amount)}</b>  👤 <b>{person}</b>\n\n"
-            f"📅 Qaytarish sanasini tanlang:",
-            parse_mode="HTML",
-            reply_markup=generate_debt_date_keyboard(year, month, selected)
-        )
+        text_p, kb = _debt_due_prompt(context)
+        await query.edit_message_text(text_p, parse_mode="HTML", reply_markup=kb)
 
     elif data.startswith("dbt_d_"):
         parts = data.split("_")
         year, month, day = int(parts[2]), int(parts[3]), int(parts[4])
         selected = date(year, month, day)
         context.user_data["dbt_selected_date"] = selected
-        cal_year  = context.user_data.get("dbt_cal_year", year)
-        cal_month = context.user_data.get("dbt_cal_month", month)
-        amount = context.user_data.get("debt_amount", 0)
-        person = context.user_data.get("debt_person", "")
+        context.user_data.setdefault("dbt_cal_year", year)
+        context.user_data.setdefault("dbt_cal_month", month)
+        text_p, kb = _debt_due_prompt(context)
         await query.edit_message_text(
-            f"💰 Miqdor: <b>{format_money(amount)}</b>  👤 <b>{person}</b>\n\n"
-            f"📅 Tanlangan sana: <b>{selected.strftime('%d.%m.%Y')}</b>\n\n"
-            f"Tasdiqlash yoki boshqa sana tanlang:",
-            parse_mode="HTML",
-            reply_markup=generate_debt_date_keyboard(cal_year, cal_month, selected)
-        )
+            text_p + f"\n\n✅ Tanlangan: <b>{selected.strftime('%d.%m.%Y')}</b> — tasdiqlang yoki boshqasini tanlang.",
+            parse_mode="HTML", reply_markup=kb)
 
     elif data.startswith("dbt_confirm_"):
         selected = context.user_data.pop("dbt_selected_date", None)
@@ -5765,12 +5800,8 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             now = datetime.now()
             context.user_data["dbt_cal_year"]  = now.year
             context.user_data["dbt_cal_month"] = now.month
-            await update.message.reply_text(
-                f"💰 Miqdor: <b>{format_money(amount)}</b>\n\n"
-                f"📅 Qaytarish sanasini tanlang:",
-                parse_mode="HTML",
-                reply_markup=generate_debt_date_keyboard(now.year, now.month)
-            )
+            text_p, kb = _debt_due_prompt(context)
+            await update.message.reply_text(text_p, parse_mode="HTML", reply_markup=kb)
         except ValueError:
             await update.message.reply_text("❌ Faqat musbat raqam kiriting.")
 
@@ -5867,6 +5898,64 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await update.message.reply_text("❌ Faqat musbat raqam kiriting.")
 
+def _debt_due_prompt(context) -> "tuple[str, InlineKeyboardMarkup]":
+    """Qarz uchun qaytarish muddati savoli (qo'lda va ovozli oqim uchun umumiy)."""
+    person    = html.escape(str(context.user_data.get("debt_person", "")))
+    amount    = context.user_data.get("debt_amount", 0)
+    direction = context.user_data.get("debt_direction", "gave")
+    year  = context.user_data.get("dbt_cal_year")  or datetime.now().year
+    month = context.user_data.get("dbt_cal_month") or datetime.now().month
+    question = (f"📅 <b>{person}</b> qachon qaytaradi?" if direction == "gave"
+                else f"📅 <b>{person}</b>ga qachon qaytarasiz?")
+    text = (f"{'🔴' if direction == 'gave' else '🟢'} <b>{person}</b> — <b>{format_money(amount)}</b>\n\n"
+            f"{question}\n<i>Muddat yaqinlashganda eslatib turaman.</i>")
+    return text, generate_debt_date_keyboard(year, month, context.user_data.get("dbt_selected_date"))
+
+
+async def _start_voice_debt(user_id, context, d):
+    """Ovoz/matndan ajratilgan bitta yangi qarz uchun so'rovni boshlaydi."""
+    for k in ("dbt_selected_date",):
+        context.user_data.pop(k, None)
+    now = datetime.now(pytz.timezone("Asia/Tashkent"))
+    context.user_data["debt_person"]    = d.get("person") or "Noma'lum"
+    context.user_data["debt_amount"]    = float(d["amount"])
+    context.user_data["debt_direction"] = "gave" if d["type"] == "debt_gave" else "took"
+    context.user_data["debt_note"]      = d.get("note", "") or ""
+    context.user_data["dbt_cal_year"]   = now.year
+    context.user_data["dbt_cal_month"]  = now.month
+    context.user_data["voice_debt_active"] = True
+    text, kb = _debt_due_prompt(context)
+    await context.bot.send_message(chat_id=user_id, text=text, parse_mode="HTML", reply_markup=kb)
+
+
+async def _continue_after_debt(user_id, context):
+    """Qarz saqlangach: navbatda yana qarz bo'lsa — uni so'raydi, aks holda
+    shu xabardagi pul amaliyotlari uchun hisob so'raladi."""
+    queue = context.user_data.get("debt_queue") or []
+    if queue:
+        context.user_data["debt_queue"] = queue[1:]
+        await _start_voice_debt(user_id, context, queue[0])
+        return
+    context.user_data.pop("debt_queue", None)
+    txns = context.user_data.get("pending_txns")
+    if txns:
+        summary = f"📋 <b>Endi {len(txns)} ta amaliyot:</b>\n\n"
+        for i, t in enumerate(txns, 1):
+            emoji = "📥" if t["type"] == "income" else "📤"
+            summary += f"{i}. {emoji} {format_money(t['amount'])} — {t['category']}\n   <i>{html.escape(t.get('note', ''))}</i>\n"
+        summary += "\nQaysi hisobga yozib qo'yay?"
+        await context.bot.send_message(
+            chat_id=user_id, text=summary, parse_mode="HTML",
+            reply_markup=balance_select_keyboard(await get_balances(user_id)))
+
+
+def _clear_debt_flow(context):
+    for k in ("debt_person", "debt_amount", "debt_direction", "debt_due_date", "debt_note",
+              "awaiting_debt_date", "dbt_selected_date", "dbt_cal_year", "dbt_cal_month",
+              "debt_queue", "pending_txns", "pending_text", "voice_debt_active"):
+        context.user_data.pop(k, None)
+
+
 async def _ask_debt_balance(user_id, context, due_date, reply_fn=None, via_query=None):
     """Qarzni saqlashdan oldin qaysi balansdan yechishni so'raydi."""
     context.user_data["debt_due_date"] = due_date
@@ -5875,19 +5964,25 @@ async def _ask_debt_balance(user_id, context, due_date, reply_fn=None, via_query
     amount    = context.user_data.get("debt_amount", 0)
     person    = context.user_data.get("debt_person", "")
     emoji     = "🔴" if direction == "gave" else "🟢"
-    action    = "yechiladi" if direction == "gave" else "qo'shiladi"
+    due_line  = f"📅 Qaytarish: <b>{due_date.strftime('%d.%m.%Y')}</b>\n" if due_date else ""
+    if direction == "gave":
+        question = "💳 Pul <b>qaysi hisobdan chiqdi</b>?"
+        later = "Qaytarganida qaysi hisobga tushishini o'sha kuni so'rayman."
+    else:
+        question = "💳 Pul <b>qaysi hisobga tushdi</b>?"
+        later = "Qaytarganingizda qaysi hisobdan berishingizni o'sha kuni so'rayman."
 
     msg = (
-        f"{emoji} <b>{person}</b> — <b>{format_money(amount)}</b>\n\n"
-        f"💳 Qaysi balansdan <b>{action}</b>?"
+        f"{emoji} <b>{html.escape(str(person))}</b> — <b>{format_money(amount)}</b>\n"
+        f"{due_line}\n{question}\n<i>{later}</i>"
     )
     buttons = []
     for b in balances:
         type_emoji = BALANCE_TYPES.get(b["type"], "📦").split()[0]
         label = f"{type_emoji} {b['name']} — {format_money(float(b['amount']))}"
         buttons.append([InlineKeyboardButton(label, callback_data=f"debt_sel_bal_{b['id']}")])
-    buttons.append([InlineKeyboardButton("⏭️ Balanssiz saqlash", callback_data="debt_skip_bal")])
-    buttons.append([InlineKeyboardButton("❌ Bekor", callback_data="back_main")])
+    buttons.append([InlineKeyboardButton("⏭️ Hisobga yozilmasin", callback_data="debt_skip_bal")])
+    buttons.append([InlineKeyboardButton("❌ Bekor", callback_data="dbt_cancel")])
     markup = InlineKeyboardMarkup(buttons)
 
     if via_query:
@@ -5900,15 +5995,17 @@ async def _save_debt(user_id, context, balance_id=None, reply_fn=None, via_query
     amount    = context.user_data.get("debt_amount", 0)
     direction = context.user_data.get("debt_direction", "gave")
     due_date  = context.user_data.get("debt_due_date")
+    note      = context.user_data.get("debt_note", "")
 
     for k in ("debt_person", "debt_amount", "debt_direction", "debt_due_date",
-              "awaiting_debt_date"):
+              "awaiting_debt_date", "debt_note", "dbt_selected_date"):
         context.user_data.pop(k, None)
 
-    await add_debt(user_id, person, amount, direction, due_date, balance_id=balance_id)
+    await add_debt(user_id, person, amount, direction, due_date, note=note, balance_id=balance_id)
 
     direction_text = "bergan" if direction == "gave" else "olgan"
-    due_text = f"\n📅 Qaytarish: {due_date.strftime('%d.%m.%Y')}" if due_date else ""
+    due_text = (f"\n📅 Qaytarish: {due_date.strftime('%d.%m.%Y')} — o'sha kuni eslatib qo'yaman"
+                if due_date else "")
     emoji = "🔴" if direction == "gave" else "🟢"
 
     bal_text = ""
@@ -5936,6 +6033,9 @@ async def _save_debt(user_id, context, balance_id=None, reply_fn=None, via_query
         await via_query.edit_message_text(msg, parse_mode="HTML", reply_markup=markup)
     elif reply_fn:
         await reply_fn(msg, parse_mode="HTML", reply_markup=markup)
+
+    if context.user_data.pop("voice_debt_active", False):
+        await _continue_after_debt(user_id, context)
 
 async def _save_transaction(user_id, context, note="",
                             reply_fn=None, via_query=None):
@@ -6447,6 +6547,7 @@ async def send_debt_reminders(bot):
         async with db_pool.acquire() as conn:
             rows = await conn.fetch("""
                 SELECT
+                    d.id,
                     d.telegram_id,
                     d.person_name,
                     d.amount,
@@ -6557,9 +6658,16 @@ async def send_debt_reminders(bot):
                         f"   <i>{action} kerak</i>\n\n"
                     )
 
-            msg += "Qarzlarni boshqarish uchun 👇"
+            msg += "Qaytarilgan bo'lsa, pastdan belgilang — qaysi hisobga yozishni so'rayman 👇"
 
-            markup = InlineKeyboardMarkup([
+            # Muddati o'tgan / bugungi / yaqin qarzlar uchun to'g'ridan-to'g'ri
+            # "qaytarildi" tugmasi -> mark_paid_ -> qaysi hisobga tushdi so'rovi
+            pay_buttons = []
+            for d in (debts["overdue"] + debts["today"] + debts["urgent"])[:6]:
+                label = (f"✅ {d['person_name']} qaytardi" if d["direction"] == "gave"
+                         else f"✅ {d['person_name']}ga qaytardim")
+                pay_buttons.append([InlineKeyboardButton(label[:60], callback_data=f"mark_paid_{d['id']}")])
+            markup = InlineKeyboardMarkup(pay_buttons + [
                 [InlineKeyboardButton("💸 Qarzlar", callback_data="debts")],
                 [InlineKeyboardButton("🏠 Bosh menyu", callback_data="back_main")],
             ])
