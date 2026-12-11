@@ -87,7 +87,8 @@ Bir-ikki kun hammasi joyida ishlasa, Render servisini butunlay o'chirsangiz bo'l
 
 Alohida servis **kerak emas**: Mini App bot servisining o'zida, `/app` manzilida
 ishlaydi (`webapp/` papkasi). Bot ishga tushganda o'zi:
-- chat pastiga **"Ilova"** menyu tugmasini qo'yadi;
+- chat pastiga **"Oson Byudjet AI"** menyu tugmasini qo'yadi (yozuvni
+  `MINIAPP_MENU_TEXT` variable'i orqali o'zgartirish mumkin);
 - "📊 Hisobot ilovasi" tugmasi Mini App'ni Hisobot bo'limida ochadi.
 
 Kirish Telegram imzosi (initData) orqali — ID yoki kod so'ralmaydi.

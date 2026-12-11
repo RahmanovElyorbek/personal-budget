@@ -94,6 +94,10 @@ DATABASE_URL   = os.environ.get("DATABASE_URL", "")
 ADMIN_ID       = int(os.environ.get("ADMIN_ID", "8008645253"))
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 
+# Chat pastidagi Mini App menyu tugmasi yozuvi (Railway'da MINIAPP_MENU_TEXT
+# orqali o'zgartirish mumkin)
+MINIAPP_MENU_TEXT = os.environ.get("MINIAPP_MENU_TEXT", "Oson Byudjet AI").strip() or "Oson Byudjet AI"
+
 def miniapp_url(tab: str = "") -> str:
     """Mini App manzili (bot servisining o'zida, /app). tab: home|tx|rep|pro."""
     return f"{WEBHOOK_URL}/app" + (f"#{tab}" if tab else "")
@@ -10246,11 +10250,11 @@ async def main():
         await app.bot.set_webhook(url=f"{WEBHOOK_URL}{webhook_path}",
                                   allowed_updates=Update.ALL_TYPES)
         if WEBHOOK_URL.startswith("https://"):
-            # Chat pastidagi "Ilova" tugmasi — hamma foydalanuvchilar uchun
+            # Chat pastidagi Mini App tugmasi — hamma foydalanuvchilar uchun
             try:
                 await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
-                    text="Ilova", web_app=WebAppInfo(url=miniapp_url())))
-                print(f"✅ Mini App menyu tugmasi: {miniapp_url()}", flush=True)
+                    text=MINIAPP_MENU_TEXT, web_app=WebAppInfo(url=miniapp_url())))
+                print(f"✅ Mini App menyu tugmasi «{MINIAPP_MENU_TEXT}»: {miniapp_url()}", flush=True)
             except Exception as e:
                 print(f"⚠️ Menyu tugmasi o'rnatilmadi: {e}", flush=True)
         # Yo'lda BOT_TOKEN bor — log'ga ochiq yozilmasin
