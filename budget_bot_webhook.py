@@ -9772,19 +9772,28 @@ async def _app_tx_between(uid: int, d_from: date, d_to: date, limit: int = 3000)
     return [_app_tx_out(r) for r in rows]
 
 
+def _app_premium_from_row(uid: int, row) -> dict:
+    """is_user_premium() va get_trial_days_left() bilan bir xil qoida, lekin
+    bazaga qo'shimcha so'rovsiz — users qatoridan hisoblanadi."""
+    now = datetime.now()
+    paid = bool(row and row["is_premium"] and row["premium_until"]
+                and row["premium_until"] > now)
+    reg = row["registered_at"] if row else None
+    trial_end = reg + timedelta(days=7) if reg else None
+    trial_active = bool(trial_end and now < trial_end)
+    return {
+        "active": uid == ADMIN_ID or paid or trial_active,
+        "paid": paid,
+        "paid_until": row["premium_until"].date().isoformat() if paid else None,
+        "trial_days_left": 0 if paid or not trial_end else max(0, (trial_end - now).days),
+    }
+
+
 async def _app_premium_info(uid: int) -> dict:
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT is_premium, premium_until FROM users WHERE telegram_id = $1", uid)
-    paid = bool(row and row["is_premium"] and row["premium_until"]
-                and row["premium_until"] > datetime.now())
-    active = uid == ADMIN_ID or await is_user_premium(uid)
-    return {
-        "active": active,
-        "paid": paid,
-        "paid_until": row["premium_until"].date().isoformat() if paid else None,
-        "trial_days_left": 0 if paid else await get_trial_days_left(uid),
-    }
+            "SELECT is_premium, premium_until, registered_at FROM users WHERE telegram_id = $1", uid)
+    return _app_premium_from_row(uid, row)
 
 
 def _app_plans() -> list:
@@ -9802,58 +9811,97 @@ def _app_month_bounds(month: str, today: date) -> "tuple[date, date]":
     return first, last
 
 
+# Ilova ochilganda kerak bo'ladigan hamma narsa BITTA so'rovda (JSON
+# ko'rinishida). Avval ~19 ta ketma-ket so'rov edi — Railway va Supabase
+# alohida joyda bo'lgani uchun har biri tarmoq kechikishini qo'shardi.
+_APP_BOOT_SQL = f"""
+SELECT
+  u.budget, u.is_premium, u.premium_until, u.registered_at,
+  (SELECT current_streak FROM user_streaks s WHERE s.telegram_id = $1) AS streak,
+  (SELECT COALESCE(json_agg(t.o ORDER BY t.ts DESC, t.id DESC), '[]'::json) FROM (
+      SELECT id, date AS ts, json_build_object(
+               'id', id, 't', CASE WHEN type = 'income' THEN 'i' ELSE 'e' END,
+               'a', amount, 'c', COALESCE(NULLIF(category, ''), '📦 Boshqa'),
+               'cid', category_id, 'n', COALESCE(note, ''),
+               'd', DATE({_tz_col('date')}), 'b', balance_id) AS o
+      FROM transactions
+      WHERE telegram_id = $1 AND is_deleted = FALSE
+        AND DATE({_tz_col('date')}) BETWEEN $2 AND $3
+      ORDER BY date DESC, id DESC LIMIT 3000) t) AS tx,
+  (SELECT COALESCE(json_agg(json_build_object(
+             'id', id, 'name', name, 'type', type, 'amount', amount,
+             'goal', NULLIF(target_amount, 0)) ORDER BY created_at, id), '[]'::json)
+     FROM balances WHERE telegram_id = $1) AS balances,
+  (SELECT COALESCE(json_agg(json_build_object(
+             'id', id, 'p', person_name, 'a', amount, 'dir', direction, 'due', due_date,
+             'paid', is_paid, 'n', COALESCE(note, ''), 'b', balance_id)), '[]'::json)
+     FROM ((SELECT * FROM debts WHERE telegram_id = $1 AND is_paid = FALSE)
+           UNION ALL
+           (SELECT * FROM debts WHERE telegram_id = $1 AND is_paid = TRUE
+            ORDER BY created_at DESC LIMIT 30)) d) AS debts,
+  (SELECT COALESCE(json_object_agg(x.balance_id, x.s), '{{}}'::json) FROM (
+      SELECT balance_id, SUM(amount) AS s FROM transactions
+      WHERE telegram_id = $1 AND is_deleted = FALSE AND type = 'expense'
+        AND balance_id IS NOT NULL AND date >= NOW() - INTERVAL '30 days'
+      GROUP BY balance_id) x) AS spend30,
+  (SELECT COALESCE(json_agg(json_build_object(
+             'id', c.id, 'name', c.name, 'emoji', c.emoji, 'type', c.type,
+             'parent_id', c.parent_id) ORDER BY c.type, c.name), '[]'::json)
+     FROM categories c
+     WHERE (c.telegram_id IS NULL OR c.telegram_id = $1) AND c.is_hidden = FALSE
+       AND c.parent_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM hidden_categories h
+                       WHERE h.telegram_id = $1 AND h.category_id = c.id)) AS categories
+FROM users u
+WHERE u.telegram_id = $1
+"""
+
+
+def _app_json_col(v, default):
+    if v is None:
+        return default
+    return json.loads(v) if isinstance(v, str) else v
+
+
 async def app_bootstrap(request: web.Request) -> web.Response:
     """Ilova ochilganda bitta so'rovda kerakli hamma narsa (tanlangan oy uchun)."""
+    t0 = time.monotonic()
     tg = _app_user(request)
     uid = tg["id"]
-    await ensure_user(uid, tg.get("first_name", ""))
     today = datetime.now(pytz.timezone("Asia/Tashkent")).date()
-    premium = await _app_premium_info(uid)
+    first, last = _app_month_bounds(request.query.get("month", ""), today)
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(_APP_BOOT_SQL, uid, first, last)
+    if row is None:
+        # Botga hali /start bosmagan foydalanuvchi — yaratib, qayta o'qiymiz
+        await ensure_user(uid, tg.get("first_name", ""))
+        async with db_pool.acquire() as conn:
+            row = await conn.fetchrow(_APP_BOOT_SQL, uid, first, last)
+
+    premium = _app_premium_from_row(uid, row)
     out = {
         "user": {"id": uid, "name": tg.get("first_name", ""), "is_admin": uid == ADMIN_ID},
         "premium": premium, "today": today.isoformat(), "plans": _app_plans(),
         "card": {"number": CARD_NUMBER, "owner": CARD_OWNER} if CARD_NUMBER else None,
     }
-    if not premium["active"]:
-        return _app_json(out)
-
-    first, last = _app_month_bounds(request.query.get("month", ""), today)
-    async with db_pool.acquire() as conn:
-        user_row = await conn.fetchrow("SELECT budget FROM users WHERE telegram_id = $1", uid)
-        streak = await conn.fetchval(
-            "SELECT current_streak FROM user_streaks WHERE telegram_id = $1", uid)
-        debts = await conn.fetch("""
-            (SELECT id, person_name, amount, direction, due_date, is_paid, note, balance_id
-             FROM debts WHERE telegram_id = $1 AND is_paid = FALSE)
-            UNION ALL
-            (SELECT id, person_name, amount, direction, due_date, is_paid, note, balance_id
-             FROM debts WHERE telegram_id = $1 AND is_paid = TRUE
-             ORDER BY created_at DESC LIMIT 30)
-        """, uid)
-        spend30 = await conn.fetch("""
-            SELECT balance_id, SUM(amount) AS s FROM transactions
-            WHERE telegram_id = $1 AND is_deleted = FALSE AND type = 'expense'
-              AND balance_id IS NOT NULL AND date >= NOW() - INTERVAL '30 days'
-            GROUP BY balance_id
-        """, uid)
-    cats = await _mcp_list_categories(uid, {"limit": 200})
-    out.update({
-        "month": first.strftime("%Y-%m"),
-        "days_in_month": last.day,
-        "budget": float(user_row["budget"] or 0) if user_row else 0.0,
-        "streak": streak or 0,
-        "tx": await _app_tx_between(uid, first, last),
-        "balances": [{"id": b["id"], "name": b["name"], "type": b["type"],
-                      "amount": float(b["amount"]),
-                      "goal": float(b["target_amount"]) if b.get("target_amount") else None}
-                     for b in await get_balances(uid)],
-        "debts": [{"id": d["id"], "p": d["person_name"], "a": float(d["amount"]),
-                   "dir": d["direction"], "due": d["due_date"].isoformat() if d["due_date"] else None,
-                   "paid": d["is_paid"], "n": d["note"] or "", "b": d["balance_id"]} for d in debts],
-        "spend30": {str(r["balance_id"]): float(r["s"]) for r in spend30},
-        "categories": [c for c in cats["items"] if c["parent_id"] is None],
-    })
-    return _app_json(out)
+    if premium["active"]:
+        out.update({
+            "month": first.strftime("%Y-%m"),
+            "days_in_month": last.day,
+            "budget": float(row["budget"] or 0),
+            "streak": row["streak"] or 0,
+            "tx": _app_json_col(row["tx"], []),
+            "balances": _app_json_col(row["balances"], []),
+            "debts": _app_json_col(row["debts"], []),
+            "spend30": _app_json_col(row["spend30"], {}),
+            "categories": _app_json_col(row["categories"], []),
+        })
+    ms = (time.monotonic() - t0) * 1000
+    if ms > 700:
+        logger.info(f"⏱ Mini App bootstrap sekin: {ms:.0f} ms (user {uid})")
+    resp = _app_json(out)
+    resp.headers["Server-Timing"] = f"app;dur={ms:.0f}"
+    return resp
 
 
 async def _app_premium_or_error(uid: int):
@@ -10098,16 +10146,58 @@ async def app_pay_card(request: web.Request) -> web.Response:
     return _app_json({"success": True})
 
 
+# Statik fayllar xotirada keshlanadi va siqilgan holda (gzip) beriladi.
+# index.html'dagi havolalarga fayl mazmunining hash'i (?v=...) qo'shiladi —
+# shuning uchun assetlar telefonda bir yil keshlanadi, yangi deploy'dan
+# keyin esa hash o'zgarib, yangisi avtomatik yuklanadi.
+_APP_ASSET_TYPES = {"app.js": "application/javascript", "app.css": "text/css"}
+_app_static_cache: dict = {}
+
+
+def _app_static(name: str) -> "tuple[bytes, str]":
+    """(fayl baytlari, qisqa hash) — jarayon davomida bir marta o'qiladi."""
+    if name not in _app_static_cache:
+        path = os.path.join(WEBAPP_DIR, name if name == "index.html" else os.path.join("assets", name))
+        with open(path, "rb") as f:
+            data = f.read()
+        _app_static_cache[name] = (data, hashlib.sha1(data).hexdigest()[:10])
+    return _app_static_cache[name]
+
+
 async def app_index(request: web.Request) -> web.Response:
-    return web.FileResponse(os.path.join(WEBAPP_DIR, "index.html"),
-                            headers={"Cache-Control": "no-cache"})
+    html_bytes, _ = _app_static("index.html")
+    page = html_bytes.decode("utf-8")
+    for name in _APP_ASSET_TYPES:
+        page = page.replace(f"/app/assets/{name}\"", f"/app/assets/{name}?v={_app_static(name)[1]}\"")
+    resp = web.Response(text=page, content_type="text/html",
+                        headers={"Cache-Control": "no-cache"})
+    resp.enable_compression()
+    return resp
+
+
+async def app_asset(request: web.Request) -> web.Response:
+    name = request.match_info["name"]
+    if name not in _APP_ASSET_TYPES:
+        raise web.HTTPNotFound()
+    data, _ = _app_static(name)
+    resp = web.Response(body=data, content_type=_APP_ASSET_TYPES[name], charset="utf-8",
+                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    resp.enable_compression()
+    return resp
+
+
+async def db_keepalive():
+    try:
+        async with db_pool.acquire() as conn:
+            await conn.fetchval("SELECT 1")
+    except Exception as e:
+        logger.warning(f"DB keepalive xatosi: {e}")
 
 
 def setup_miniapp_routes(web_app: web.Application) -> None:
     web_app.router.add_get("/app", app_index)
     web_app.router.add_get("/app/", app_index)
-    web_app.router.add_static("/app/assets/", os.path.join(WEBAPP_DIR, "assets"),
-                              append_version=False)
+    web_app.router.add_get("/app/assets/{name}", app_asset)
     web_app.router.add_get("/api/app/bootstrap", app_bootstrap)
     web_app.router.add_get("/api/app/transactions", app_transactions)
     web_app.router.add_post("/api/app/transactions", app_tx_create)
@@ -10277,6 +10367,12 @@ async def main():
                       replace_existing=True)
     scheduler.add_job(send_smart_alerts, trigger="cron", hour=13, minute=0,
                       args=[app.bot], id="smart_alerts", replace_existing=True)
+    # asyncpg 5 daqiqa ishlatilmagan ulanishni yopadi — keyingi so'rov
+    # Supabase'ga qaytadan ulanishga (TLS + autentifikatsiya) vaqt sarflaydi
+    # va Mini App/bot birinchi bosishda sekin javob beradi. Har 4 daqiqada
+    # bitta yengil so'rov ulanishni iliq saqlaydi.
+    scheduler.add_job(db_keepalive, trigger="interval", minutes=4,
+                      id="db_keepalive", replace_existing=True)
     scheduler.start()
     print("🎉 Bot to'liq ishga tushdi!", flush=True)
 
