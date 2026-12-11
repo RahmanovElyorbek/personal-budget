@@ -76,3 +76,36 @@ def test_public_url_gets_https_scheme(monkeypatch):
 
 def test_menu_button_text_default():
     assert bot.MINIAPP_MENU_TEXT == "Oson Byudjet AI"
+
+
+async def test_assets_versioned_cached_and_gzipped():
+    app = web.Application()
+    bot.setup_miniapp_routes(app)
+    c = TestClient(TestServer(app))
+    await c.start_server()
+    try:
+        html = await (await c.get("/app")).text()
+        _, js_hash = bot._app_static("app.js")
+        assert f"/app/assets/app.js?v={js_hash}" in html
+        r = await c.get(f"/app/assets/app.js?v={js_hash}", headers={"Accept-Encoding": "gzip"})
+        assert r.status == 200
+        assert "immutable" in r.headers["Cache-Control"]
+        assert r.headers.get("Content-Encoding") == "gzip"
+        assert (await c.get("/app/assets/secret.py")).status == 404
+    finally:
+        await c.close()
+
+
+def test_premium_from_row_matches_rules():
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    row = lambda **k: {"is_premium": False, "premium_until": None, "registered_at": now, **k}
+    p = bot._app_premium_from_row(555, row(registered_at=now - timedelta(days=2, hours=1)))
+    assert p["active"] and not p["paid"] and p["trial_days_left"] == 4
+    p = bot._app_premium_from_row(555, row(registered_at=now - timedelta(days=30)))
+    assert not p["active"] and p["trial_days_left"] == 0
+    p = bot._app_premium_from_row(555, row(is_premium=True, premium_until=now + timedelta(days=10),
+                                           registered_at=now - timedelta(days=30)))
+    assert p["active"] and p["paid"] and p["trial_days_left"] == 0
+    p = bot._app_premium_from_row(bot.ADMIN_ID, row(registered_at=now - timedelta(days=30)))
+    assert p["active"]

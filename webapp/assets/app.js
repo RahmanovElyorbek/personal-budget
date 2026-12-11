@@ -104,9 +104,11 @@ async function loadRepMonth(month) {
   S.rep = {month, tx: d.tx, days: d.days_in_month}; render();
 }
 async function reloadAll() {
-  await loadBoot();
+  // Bosh ma'lumot va ochiq ro'yxat parallel yangilanadi (ketma-ket emas)
+  const jobs = [loadBoot()];
+  if (S.list) jobs.push(api(`/api/app/transactions?from=${S.from}&to=${S.to}`).then(d => { S.list = d.tx; }));
+  await Promise.all(jobs);
   if (S.rep && S.rep.month !== S.boot.month) await loadRepMonth(S.rep.month);
-  if (S.list) await loadList();
   render();
 }
 function fail(e) {
