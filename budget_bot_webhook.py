@@ -25,6 +25,7 @@ import csv
 from types import SimpleNamespace
 import base64
 import hashlib
+import re
 import hmac
 import html
 import json
@@ -3599,7 +3600,8 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Yordam — Oson Byudjet</b>\n\n"
-        "/start — Bosh menyu\n/menu — Bosh menyu\n/help — Yordam\n/tour — Botni tanishtirish turi\n/oxirgi — Oxirgi amaliyotlar (tahrirlash)\n\n"
+        "/start — Bosh menyu\n/menu — Bosh menyu\n/help — Yordam\n/tour — Botni tanishtirish turi\n/oxirgi — Oxirgi amaliyotlar (tahrirlash)\n"
+        "/sverka — Hisoblarni cho'ntakdagi haqiqiy pul bilan tenglashtirish\n\n"
         "➕ Daromad/Xarajat kiritish\n"
         "🎤 Ovoz orqali kiritish (bir nechta amaliyot ham)\n"
         "📸 Chek rasm orqali kiritish\n"
@@ -5118,6 +5120,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("🗑️", callback_data=f"bal_delconfirm_{b['id']}"),
             ])
 
+        if bals:
+            buttons.append([InlineKeyboardButton("🔄 Haqiqiy pul bilan tenglashtirish", callback_data="rec_start")])
         buttons.append([InlineKeyboardButton("➕ Yangi balans", callback_data="add_balance")])
         buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="back_main")])
         await query.edit_message_text(
@@ -5142,6 +5146,48 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"<i>Masalan: Kapitalbank, Naqd, Hamyon</i>",
             parse_mode="HTML"
         )
+
+    elif data == "rec_start":
+        await start_reconcile(user_id, context, lambda *a, **k: context.bot.send_message(user_id, *a, **k))
+
+    elif data in ("rec_ok", "rec_cancel", "rec_as_tx", "rec_only_bal"):
+        queue = context.user_data.get("rec_queue") or []
+        if not queue:
+            await safe_edit("⌛ Bu so'rov eskirgan. Qaytadan boshlash uchun /sverka yozing.")
+            return
+        send = lambda *a, **k: context.bot.send_message(user_id, *a, **k)
+        if data == "rec_cancel":
+            for k in ("rec_queue", "rec_done", "awaiting_rec_amount", "rec_real"):
+                context.user_data.pop(k, None)
+            await safe_edit("⏹ To'xtatildi. O'zgartirilgan hisoblar saqlangan, qolganlariga tegmadim.")
+            return
+        bal_id = queue[0]
+        bal = next((b for b in await get_balances(user_id) if b["id"] == bal_id), None)
+        if data in ("rec_as_tx", "rec_only_bal") and bal is not None:
+            real = context.user_data.pop("rec_real", None)
+            if real is None:
+                await safe_edit("⌛ Bu so'rov eskirgan. Qaytadan boshlash uchun /sverka yozing.")
+                return
+            old = float(bal["amount"])
+            diff = real - old
+            if data == "rec_as_tx" and abs(diff) > 0:
+                if diff < 0:
+                    txn_type, cat, cname, note = "expense", "📦 Boshqa", "Boshqa", "Sverka: yozilmay qolgan xarajat"
+                else:
+                    txn_type, cat, cname, note = "income", "📦 Boshqa daromad", "Boshqa daromad", "Sverka: yozilmay qolgan daromad"
+                cid = await _rec_system_category_id(cname, txn_type)
+                await add_transaction(user_id, txn_type, abs(diff), cat, note, bal_id, category_id=cid)
+                how = "xarajat" if diff < 0 else "daromad"
+                line = f"• {html.escape(bal['name'])}: {format_money(old)} → <b>{format_money(real)}</b> ({format_money(abs(diff))} {how} sifatida yozildi)"
+            else:
+                await update_balance(user_id, bal_id, real)
+                line = f"• {html.escape(bal['name'])}: {format_money(old)} → <b>{format_money(real)}</b> (faqat balans)"
+            context.user_data.setdefault("rec_done", []).append(line)
+            await safe_edit(f"✅ {line[2:]}", parse_mode="HTML")
+        else:
+            await safe_edit(f"👌 {html.escape(bal['name']) if bal else 'Hisob'}: o'zgarishsiz qoldi.", parse_mode="HTML")
+        context.user_data["rec_queue"] = queue[1:]
+        await _rec_next(user_id, context, send)
 
     elif data.startswith("bal_edit_"):
         bal_id = int(data.split("_")[2])
@@ -5645,6 +5691,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.get("awaiting_balance_target"),
         context.user_data.get("awaiting_balance_amount"),
         context.user_data.get("awaiting_balance_update"),
+        context.user_data.get("awaiting_rec_amount"),
         context.user_data.get("awaiting_broadcast"),
         context.user_data.get("awaiting_receipt_amount"),
         context.user_data.get("awaiting_receipt_note"),
@@ -5760,6 +5807,45 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         except ValueError:
             await update.message.reply_text("❌ Faqat musbat raqam kiriting.")
+
+    elif context.user_data.get("awaiting_rec_amount"):
+        real = parse_money_text(text)
+        queue = context.user_data.get("rec_queue") or []
+        if real is None or real < 0 or not queue:
+            await update.message.reply_text(
+                "🤔 Summani tushunmadim. Raqam bilan yozing, masalan: <b>980000</b> yoki <b>980 ming</b>.",
+                parse_mode="HTML")
+            return
+        bal = next((b for b in await get_balances(user_id) if b["id"] == queue[0]), None)
+        if bal is None:
+            context.user_data["rec_queue"] = queue[1:]
+            await _rec_next(user_id, context, update.message.reply_text)
+            return
+        old = float(bal["amount"])
+        diff = real - old
+        if abs(diff) < 0.5:
+            context.user_data["rec_queue"] = queue[1:]
+            await update.message.reply_text(f"👌 {html.escape(bal['name'])}: to'g'ri ekan, o'zgarishsiz.", parse_mode="HTML")
+            await _rec_next(user_id, context, update.message.reply_text)
+            return
+        context.user_data["rec_real"] = real
+        context.user_data["awaiting_rec_amount"] = False
+        if diff < 0:
+            head = f"Botda {format_money(old)}, aslida {format_money(real)} — <b>{format_money(-diff)} kam</b>."
+            opt = "📤 Yozilmagan xarajat sifatida yoz"
+            hint = "Xarajat sifatida yozsam, oylik statistikada ham ko'rinadi."
+        else:
+            head = f"Botda {format_money(old)}, aslida {format_money(real)} — <b>{format_money(diff)} ko'p</b>."
+            opt = "📥 Yozilmagan daromad sifatida yoz"
+            hint = "Daromad sifatida yozsam, oylik statistikada ham ko'rinadi."
+        await update.message.reply_text(
+            f"💳 <b>{html.escape(bal['name'])}</b>\n{head}\n\nBu farqni qanday yozay?\n<i>{hint}</i>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton(opt, callback_data="rec_as_tx")],
+                [InlineKeyboardButton("✏️ Faqat balansni to'g'rila", callback_data="rec_only_bal")],
+                [InlineKeyboardButton("❌ To'xtatish", callback_data="rec_cancel")],
+            ]))
 
     elif context.user_data.get("awaiting_balance_update"):
         try:
@@ -5958,6 +6044,105 @@ def _clear_debt_flow(context):
               "awaiting_debt_date", "dbt_selected_date", "dbt_cal_year", "dbt_cal_month",
               "debt_queue", "pending_txns", "pending_text", "voice_debt_active"):
         context.user_data.pop(k, None)
+
+
+# ===================== SVERKA: hisoblarni haqiqiy pul bilan tenglashtirish =====================
+# Foydalanuvchi 1-2 xarajatni yozishni unutsa, botdagi balans cho'ntakdagi
+# puldan farq qilib qoladi. /sverka har bir hisob uchun "aslida qancha bor?"
+# deb so'raydi va farqni ikki usulda tuzatadi:
+#   • yozilmagan xarajat/daromad sifatida — statistikada ham ko'rinadi;
+#   • faqat balansni to'g'rilash — tarixga tegmaydi.
+
+def parse_money_text(text: str) -> "float | None":
+    """'1 250 000', '980 ming', '1,5 mln', '350k' -> son. Tushunilmasa None."""
+    t = (text or "").lower().replace("so'm", "").replace("сум", "").strip()
+    mult = 1
+    for suffix, m in (("million", 1e6), ("mln", 1e6), ("млн", 1e6), ("ming", 1e3), ("тыс", 1e3), ("k", 1e3)):
+        if t.endswith(suffix):
+            mult, t = m, t[: -len(suffix)].strip()
+            break
+    if mult != 1:
+        try:
+            return round(float(t.replace(" ", "").replace(",", ".")) * mult)
+        except ValueError:
+            return None
+    digits = re.sub(r"[^0-9]", "", t)
+    return float(digits) if digits else None
+
+
+def _rec_prompt(bal: dict) -> "tuple[str, InlineKeyboardMarkup]":
+    type_emoji = BALANCE_TYPES.get(bal["type"], "📦").split()[0]
+    text = (f"{type_emoji} <b>{html.escape(bal['name'])}</b>\n"
+            f"Botda: <b>{format_money(float(bal['amount']))}</b>\n\n"
+            f"Hozir aslida qancha pul bor? Summani yozing.\n"
+            f"<i>Masalan: 980000 yoki 980 ming</i>")
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ To'g'ri, shuncha", callback_data="rec_ok")],
+        [InlineKeyboardButton("⏭ O'tkazib yuborish", callback_data="rec_ok"),
+         InlineKeyboardButton("❌ To'xtatish", callback_data="rec_cancel")],
+    ])
+    return text, kb
+
+
+async def _rec_next(user_id, context, send):
+    """Navbatdagi hisobni so'raydi yoki yakuniy xulosani chiqaradi."""
+    queue = context.user_data.get("rec_queue") or []
+    bals = {b["id"]: b for b in await get_balances(user_id)}
+    while queue and queue[0] not in bals:
+        queue.pop(0)
+    if queue:
+        context.user_data["rec_queue"] = queue
+        context.user_data["awaiting_rec_amount"] = True
+        text, kb = _rec_prompt(bals[queue[0]])
+        await send(text, parse_mode="HTML", reply_markup=kb)
+        return
+    done = context.user_data.pop("rec_done", [])
+    for k in ("rec_queue", "awaiting_rec_amount", "rec_real"):
+        context.user_data.pop(k, None)
+    total = sum(float(b["amount"]) for b in bals.values() if b["type"] != "savings")
+    lines = "\n".join(done) if done else "Hamma hisob to'g'ri ekan, hech narsa o'zgarmadi 👌"
+    await send(
+        f"✅ <b>Hisoblaringiz haqiqiy pul bilan tenglashdi</b>\n\n{lines}\n\n"
+        f"💰 Jami (jamg'armasiz): <b>{format_money(total)}</b>\n\n"
+        f"Endi shu yerdan davom etamiz — yangi xarajatlarni yozib boring.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("💳 Balanslar", callback_data="balances"),
+            InlineKeyboardButton("🏠 Menyu", callback_data="back_main")]]))
+
+
+async def start_reconcile(user_id, context, send):
+    bals = await get_balances(user_id)
+    if not bals:
+        await send("💳 Hali hisob yo'q. Avval <b>Sozlamalar → Balanslar</b>dan hisob qo'shing.",
+                   parse_mode="HTML")
+        return
+    for k in ("rec_queue", "rec_done", "awaiting_rec_amount", "rec_real"):
+        context.user_data.pop(k, None)
+    context.user_data["rec_queue"] = [b["id"] for b in bals]
+    context.user_data["rec_done"] = []
+    await send(
+        "🔄 <b>Hisoblarni haqiqiy pul bilan tenglashtiramiz</b>\n\n"
+        "Ba'zan bir-ikki xarajat yozilmay qoladi va botdagi balans cho'ntakdagi "
+        "puldan farq qiladi. Har bir hisob uchun hozir aslida qancha pul borligini "
+        "so'rayman, farqini o'zim to'g'rilab qo'yaman.",
+        parse_mode="HTML")
+    await _rec_next(user_id, context, send)
+
+
+async def _rec_system_category_id(name: str, ctype: str) -> "int | None":
+    async with db_pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT id FROM categories WHERE telegram_id IS NULL AND name = $1 AND type = $2 "
+            "ORDER BY id LIMIT 1", name, ctype)
+
+
+async def sverka_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if not await is_user_premium(user_id):
+        await show_payment_screen(update, context)
+        return
+    await start_reconcile(user_id, context, update.message.reply_text)
 
 
 async def _ask_debt_balance(user_id, context, due_date, reply_fn=None, via_query=None):
@@ -10293,6 +10478,7 @@ async def main():
     app.add_handler(CommandHandler("menu", menu_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("tour", tour_command))
+    app.add_handler(CommandHandler("sverka", sverka_command))
     app.add_handler(CommandHandler("oxirgi", recent_command))
     app.add_handler(CommandHandler("mcp_token", mcp_token_command))
     app.add_handler(CommandHandler("mcp_login", mcp_login_command))
