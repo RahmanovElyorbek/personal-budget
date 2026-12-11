@@ -72,3 +72,7 @@ def test_public_url_gets_https_scheme(monkeypatch):
     monkeypatch.delenv("WEBHOOK_URL")
     monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "abc.up.railway.app")
     assert bot._resolve_public_url() == "https://abc.up.railway.app"
+
+
+def test_menu_button_text_default():
+    assert bot.MINIAPP_MENU_TEXT == "Oson Byudjet AI"
